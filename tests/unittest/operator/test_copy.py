@@ -5,7 +5,6 @@ import pytest
 import torch
 from torch_musa import testing
 
-
 # Supported dtypes for copysign
 dtypes = [
     torch.float32,
@@ -93,3 +92,85 @@ def test_copy_uncontiguous(input_data, dtype):
         comparators=testing.DefaultComparator(abs_diff=1e-6),
     )
     test.compare_res(cpu_out, musa_out.cpu())
+
+
+STORAGE_DTYPES = [torch.float4_e2m1fn_x2, torch.float8_e8m0fnu]
+
+
+@pytest.mark.parametrize("dtype", STORAGE_DTYPES)
+@pytest.mark.parametrize(
+    "copy_case",
+    [
+        "contiguous",
+        "transpose",
+        "slice",
+        "broadcast",
+        "strided_destination",
+        "h2d",
+    ],
+)
+def test_copy_fp4(dtype, copy_case):
+    if copy_case == "strided_destination":
+        source = torch.arange(64, dtype=torch.uint8).reshape(8, 8)
+        storage = torch.full((16, 16), 255, dtype=torch.uint8, device="musa")
+        destination = storage.view(dtype)[1::2, ::2]
+        destination.copy_(source.view(dtype))
+        assert torch.equal(destination.view(torch.uint8).cpu(), source)
+        assert torch.equal(
+            storage[::2].cpu(), torch.full((8, 16), 255, dtype=torch.uint8)
+        )
+        assert torch.equal(
+            storage[1::2, 1::2].cpu(), torch.full((8, 8), 255, dtype=torch.uint8)
+        )
+        return
+
+    source = torch.arange(256, dtype=torch.int64).to(torch.uint8).reshape(16, 16)
+    if copy_case == "h2d":
+        destination = torch.empty(source.shape, dtype=dtype, device="musa")
+        destination.copy_(source.view(dtype))
+        assert destination.dtype == dtype
+        assert torch.equal(destination.view(torch.uint8).cpu(), source)
+        return
+
+    source_device = source.musa().view(dtype)
+    if copy_case == "transpose":
+        source = source.t()
+        source_device = source_device.t()
+    elif copy_case == "slice":
+        source = source[1::2, 2::3]
+        source_device = source_device[1::2, 2::3]
+    elif copy_case == "broadcast":
+        source = source[:1]
+        source_device = source_device[:1]
+    destination = torch.empty(
+        (16, 16) if copy_case == "broadcast" else source.shape,
+        device="musa",
+        dtype=dtype,
+    )
+    destination.copy_(source_device)
+    assert destination.dtype == dtype
+    assert torch.equal(
+        destination.view(torch.uint8).cpu(), source.expand(destination.shape)
+    )
+    assert torch.equal(source_device.contiguous().view(torch.uint8).cpu(), source)
+    assert torch.equal(source_device.clone().view(torch.uint8).cpu(), source)
+    host_destination = torch.empty_like(destination, device="cpu")
+    host_destination.copy_(destination)
+    assert torch.equal(
+        host_destination.view(torch.uint8), source.expand(destination.shape)
+    )
+
+
+@pytest.mark.parametrize("dtype", STORAGE_DTYPES)
+def test_copy_fp4_peer(dtype):
+    if torch.musa.device_count() < 2:
+        pytest.skip("Requires two MUSA devices")
+    source = torch.arange(256, dtype=torch.int64).to(torch.uint8).reshape(16, 16)
+    device_source = source.to("musa:0").view(dtype).t()
+    destination = torch.empty((16, 16), dtype=dtype, device="musa:1")
+    stream = torch.musa.Stream(device=1)
+    with torch.musa.stream(stream):
+        destination.copy_(device_source, non_blocking=True)
+        result = destination.clone()
+    stream.synchronize()
+    assert torch.equal(result.view(torch.uint8).cpu(), source.t())

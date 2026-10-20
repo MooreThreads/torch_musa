@@ -171,6 +171,32 @@ def test_cat_zero_shape(dtype):
     testing.DefaultComparator(y_musa, y_cpu)
 
 
+STORAGE_DTYPES = [torch.float4_e2m1fn_x2, torch.float8_e8m0fnu]
+
+
+@pytest.mark.parametrize("dtype", STORAGE_DTYPES)
+@pytest.mark.parametrize("dim", [0, 1])
+def test_cat_fp4(dtype, dim):
+    source = torch.arange(64, dtype=torch.uint8).reshape(8, 8)
+    inputs = [source.t(), source[:, ::2] if dim == 1 else source[::2]]
+    device_source = source.musa().view(dtype)
+    device_inputs = [
+        device_source.t(),
+        device_source[:, ::2] if dim == 1 else device_source[::2],
+    ]
+    assert not device_inputs[0].is_contiguous()
+    assert not device_inputs[1].is_contiguous()
+    expected = torch.cat(inputs, dim=dim)
+    result = torch.cat(device_inputs, dim=dim)
+    assert result.dtype == dtype
+    assert torch.equal(result.view(torch.uint8).cpu(), expected)
+    output = torch.empty(
+        (expected.shape[1], expected.shape[0]), dtype=dtype, device="musa"
+    ).t()
+    torch.cat(device_inputs, dim=dim, out=output)
+    assert torch.equal(output.view(torch.uint8).cpu(), expected)
+
+
 inputdata = [
     {
         "input": [torch.randn(1), torch.randn(1).half()],

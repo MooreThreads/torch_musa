@@ -225,9 +225,20 @@ void BinaryCall(
         "!")
   };
 
+  if (m == BINARY_MODE::NE) {
+    if (self.scalar_type() == ScalarType::Float4_e2m1fn_x2 ||
+        self.scalar_type() == ScalarType::Float8_e8m0fnu) {
+      auto iter = TensorIterator::comparison_op(output, self, other);
+      at::native::ne_stub(iter.device_type(), iter);
+      return;
+    }
+  }
+
   if (m == BINARY_MODE::EQ) {
-    if ((self.scalar_type() == ScalarType::ComplexDouble) ||
-        (self.scalar_type() == ScalarType::ComplexFloat)) {
+    if (self.scalar_type() == ScalarType::ComplexDouble ||
+        self.scalar_type() == ScalarType::ComplexFloat ||
+        self.scalar_type() == ScalarType::Float4_e2m1fn_x2 ||
+        self.scalar_type() == ScalarType::Float8_e8m0fnu) {
       auto iter = TensorIterator::comparison_op(output, self, other);
       at::native::eq_stub(iter.device_type(), iter);
       return;

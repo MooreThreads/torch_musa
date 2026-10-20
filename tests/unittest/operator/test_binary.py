@@ -91,6 +91,68 @@ def test_maximum_double(input_data):
     function(input_data, torch.float64, torch.float64, torch.maximum)
 
 
+STORAGE_DTYPES = [torch.float4_e2m1fn_x2, torch.float8_e8m0fnu]
+# Packed bytes with low/high nibbles: +0/+0, -0/+0, +0/-0, -0/-0.
+FP4_ZERO_SIGN_BYTES = torch.tensor([0x00, 0x08, 0x80, 0x88], dtype=torch.uint8)
+
+
+@pytest.mark.parametrize("op", [torch.eq, torch.ne])
+@pytest.mark.parametrize("dtype", STORAGE_DTYPES)
+def test_binary_fp4_storage(op, dtype):
+    source = torch.arange(256, dtype=torch.int64).to(torch.uint8).reshape(16, 16)
+    other = torch.tensor(
+        [0, 8, 128, 136, 255, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12], dtype=torch.uint8
+    ).reshape(1, 16)
+    result = op(
+        source.musa().view(dtype),
+        other.musa().view(dtype),
+    )
+    if dtype == torch.float8_e8m0fnu:
+        source = source.view(dtype).float()
+        other = other.view(dtype).float()
+    assert result.dtype == torch.bool
+    assert torch.equal(result.cpu(), op(source, other))
+
+
+@pytest.mark.parametrize("op", [torch.eq, torch.ne], ids=["eq", "ne"])
+def test_binary_fp4_zero_sign_storage(op):
+    device_codes = FP4_ZERO_SIGN_BYTES.musa().view(torch.float4_e2m1fn_x2)
+    result = op(device_codes[:, None], device_codes[None, :])
+    expected = op(FP4_ZERO_SIGN_BYTES[:, None], FP4_ZERO_SIGN_BYTES[None, :])
+    assert result.dtype == torch.bool
+    assert torch.equal(result.cpu(), expected)
+
+
+@pytest.mark.parametrize("use_out", [False, True], ids=["functional", "out"])
+@pytest.mark.parametrize("op", [torch.eq, torch.ne], ids=["eq", "ne"])
+@pytest.mark.parametrize("dtype", STORAGE_DTYPES, ids=["fp4", "e8m0"])
+@pytest.mark.parametrize("scalar", [0, 1])
+def test_binary_storage_scalar(op, dtype, scalar, use_out):
+    source = torch.arange(256, dtype=torch.int64).to(torch.uint8).reshape(16, 16)
+    reference = source.view(dtype) if dtype == torch.float8_e8m0fnu else source
+    expected = op(reference, scalar)
+    musa_input = source.musa().view(dtype)
+
+    if use_out:
+        result = torch.empty(source.shape, dtype=torch.bool, device="musa")
+        assert op(musa_input, scalar, out=result) is result
+    else:
+        result = op(musa_input, scalar)
+        assert result.dtype == torch.bool
+
+    assert torch.equal(result.cpu(), expected)
+
+
+@pytest.mark.parametrize("op_name", ["eq_", "ne_"])
+def test_e8m0_scalar_inplace(op_name):
+    source = torch.arange(256, dtype=torch.int64).to(torch.uint8)
+    actual = source.musa().view(torch.float8_e8m0fnu)
+    expected = source.view(torch.float8_e8m0fnu)
+    getattr(actual, op_name)(0)
+    getattr(expected, op_name)(0)
+    assert torch.equal(actual.view(torch.uint8).cpu(), expected.view(torch.uint8))
+
+
 compare_funcs = [torch.eq, torch.ne, torch.ge, torch.gt, torch.le, torch.lt]
 
 truncate_input_data = [-128, -1, 0, 1, 127]
