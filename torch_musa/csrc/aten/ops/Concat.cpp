@@ -7,6 +7,7 @@
 #include <ATen/Functions.h>
 #include <ATen/NativeFunctions.h>
 #else
+#include <ATen/ops/cat.h>
 #include <ATen/ops/cat_native.h>
 #include <ATen/ops/empty.h>
 #endif
@@ -71,6 +72,19 @@ TORCH_IMPL_FUNC(CatOut)
   (void)all_same_sizes_and_stride;
 
   if (out.numel() == 0) {
+    return;
+  }
+
+  if (all_same_dtype &&
+      (out.scalar_type() == ScalarType::Float4_e2m1fn_x2 ||
+       out.scalar_type() == ScalarType::Float8_e8m0fnu)) {
+    std::vector<Tensor> byte_inputs;
+    byte_inputs.reserve(tensors.size());
+    for (const Tensor& input : tensors) {
+      byte_inputs.push_back(input.view(ScalarType::Byte));
+    }
+    auto byte_output = out.view(ScalarType::Byte);
+    at::cat_out(byte_output, byte_inputs, dim);
     return;
   }
 

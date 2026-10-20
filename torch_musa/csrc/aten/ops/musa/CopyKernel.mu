@@ -72,6 +72,7 @@ void direct_copy_kernel_cuda(TensorIteratorBase& iter) {
         kBool,
         kBFloat16,
         kComplexHalf,
+        kFloat8_e8m0fnu,
         AT_EXPAND(AT_BAREBONES_UNSIGNED_TYPES));
   }
 }

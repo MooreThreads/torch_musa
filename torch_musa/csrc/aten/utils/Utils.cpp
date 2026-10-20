@@ -345,6 +345,8 @@ size_t DTypeSize(c10::ScalarType type) {
     case at::ScalarType::QUInt8:
     case at::ScalarType::Float8_e5m2:
     case at::ScalarType::Float8_e4m3fn:
+    case at::ScalarType::Float8_e8m0fnu:
+    case at::ScalarType::Float4_e2m1fn_x2:
       size = 1;
       break;
     case at::ScalarType::Half:

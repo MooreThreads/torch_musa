@@ -1,5 +1,6 @@
 #include <ATen/Config.h>
 #include <ATen/native/Activation.h>
+#include <ATen/native/BinaryOps.h>
 #include <ATen/native/UnaryOps.h>
 // clang-format off
 // Some classes in NativeFunctions.h require the corrosponding definition in Exception.h
@@ -35,6 +36,8 @@ namespace native {
 extern void neg_kernel_cuda(TensorIteratorBase& iter);
 } // namespace native
 namespace musa {
+
+using UNARY_MODE = ::musa::dnn::Unary::Mode;
 
 namespace {
 
@@ -125,9 +128,29 @@ at::Scalar get_truncate_scalar(
   return trans_b.item();
 }
 
-} // anonymous namespace
+bool IsStorageEqNe(const Tensor& input, UNARY_MODE mode) {
+  return (mode == UNARY_MODE::EQ || mode == UNARY_MODE::NE) &&
+      (input.scalar_type() == ScalarType::Float4_e2m1fn_x2 ||
+       input.scalar_type() == ScalarType::Float8_e8m0fnu);
+}
 
-using UNARY_MODE = ::musa::dnn::Unary::Mode;
+void StorageEqNeCall(
+    Tensor& output,
+    const Tensor& input,
+    const Scalar& value,
+    UNARY_MODE mode) {
+  auto scalar = at::native::wrapped_scalar_tensor(value);
+  TensorIterator iter;
+  iter.build_borrowing_except_last_argument_comparison_op(
+      output, input, scalar);
+  if (mode == UNARY_MODE::EQ) {
+    at::native::eq_stub(iter.device_type(), iter);
+  } else {
+    at::native::ne_stub(iter.device_type(), iter);
+  }
+}
+
+} // anonymous namespace
 
 void UnaryCall(
     const std::string& op_name,
@@ -153,6 +176,10 @@ void UnaryBoolCall(
     const Tensor& input,
     const Scalar& value,
     UNARY_MODE mode) {
+  if (IsStorageEqNe(input, mode)) {
+    StorageEqNeCall(output, input, value, mode);
+    return;
+  }
   UnaryCall(op_name, output, input, [&](::musa::dnn::Unary& op) {
     if (isIntegralType(value.type(), true)) {
       at::Scalar alpha = get_truncate_scalar(input, value, output);

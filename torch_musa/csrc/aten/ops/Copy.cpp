@@ -311,7 +311,9 @@ void direct_copy_kernel_musa(TensorIteratorBase& iter) {
     tensor_self.zero_();
     return;
   }
-  if (tensor_self.is_complex() || tensor_src.is_complex()) {
+  if (tensor_self.is_complex() || tensor_src.is_complex() ||
+      tensor_self.scalar_type() == ScalarType::Float8_e8m0fnu ||
+      tensor_src.scalar_type() == ScalarType::Float8_e8m0fnu) {
     at::native::direct_copy_kernel_cuda(iter);
     return;
   }
@@ -338,6 +340,25 @@ Tensor MUSACopyFrom(
     const Tensor& _self,
     bool non_blocking) {
   auto self = const_cast<Tensor&>(_self);
+  const auto src_type = _src.scalar_type();
+  const auto dst_type = self.scalar_type();
+  if (src_type == ScalarType::Float4_e2m1fn_x2 ||
+      dst_type == ScalarType::Float4_e2m1fn_x2) {
+    TORCH_CHECK(
+        src_type == dst_type,
+        "copy_() does not support casting Float4_e2m1fn_x2 to different types. "
+        "Source dtype is ",
+        src_type,
+        " target dtype is ",
+        dst_type);
+  }
+  if (src_type == dst_type &&
+      (dst_type == ScalarType::Float4_e2m1fn_x2 ||
+       dst_type == ScalarType::Float8_e8m0fnu)) {
+    self.view(ScalarType::Byte)
+        .copy_(_src.view(ScalarType::Byte), non_blocking);
+    return self;
+  }
   const bool self_is_qtensor = self.is_quantized();
   const bool src_is_qtensor = _src.is_quantized();
 
@@ -391,7 +412,7 @@ Tensor MUSACopyFrom(
         self.zero_();
         return self;
       }
-      mtgpu_impl_datacast(self, src);
+      mtgpu_impl_copy_d2d(self, src);
       return self;
     }
 
