@@ -973,11 +973,22 @@ void lowContentionReduceScatter(
       "low_contention_reduce_scatter only supports standard inplace "
       "overlap: output must be input.chunk(world_size)[rank]");
 
-  const char* prezeroed_env =
-      std::getenv("TORCH_MUSA_SYMM_MEM_RS_OUTPUT_PREZEROED");
-  const bool output_prezeroed = prezeroed_env != nullptr &&
-      prezeroed_env[0] == '1' && prezeroed_env[1] == '\0';
-  const bool use_zero_init = output_prezeroed && !inplace;
+  const char* output_control_env =
+      std::getenv("TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL");
+  const std::string output_control =
+      output_control_env != nullptr ? output_control_env : "0";
+  TORCH_CHECK(
+      output_control == "0" || output_control == "1" || output_control == "2",
+      "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL must be 0, 1, or 2");
+
+  // Inplace output already contains the local shard; never zero or copy it.
+  const bool use_zero_init = output_control != "0" && !inplace;
+  if (use_zero_init && output_control == "2") {
+    TORCH_WARN_ONCE(
+        "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL=2 requires the caller to "
+        "zero the output tensor before each non-inplace reduce_scatter; "
+        "otherwise the results will be incorrect.");
+  }
 
   if (it == group_to_communicator.end()) {
     TORCH_CHECK(
@@ -1005,6 +1016,10 @@ void lowContentionReduceScatter(
                                                : output_hdl->get_offset() +
           output_tensor.storage_offset() * output_tensor.element_size();
 
+  if (use_zero_init && output_control == "1") {
+    C10_MUSA_CHECK(
+        musaMemsetAsync(output_tensor.data_ptr(), 0, output_bytes, stream));
+  }
   graphReduceScatterUpdateParams(
       communicator,
       src_ptrs.data(),

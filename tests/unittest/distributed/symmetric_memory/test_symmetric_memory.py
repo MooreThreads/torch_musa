@@ -428,7 +428,7 @@ class TestSymmetricMemoryOps(MultiProcessingTest):
         self.run_subtests(
             {
                 "reduce_op": ["sum", "avg"],
-                "mode": ["copy", "prezeroed"],
+                "mode": ["copy", "memset", "prezeroed"],
                 "inplace": [False, True],
             },
             self._test_low_contention_reduce_scatter_modes,
@@ -442,9 +442,11 @@ class TestSymmetricMemoryOps(MultiProcessingTest):
 
         # The prezeroed mode requires the caller to zero the receive buffer.
         env = {
-            "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_PREZEROED": (
-                "1" if mode == "prezeroed" else "0"
-            )
+            "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL": {
+                "copy": "0",
+                "memset": "1",
+                "prezeroed": "2",
+            }[mode]
         }
         with patch.dict(os.environ, env):
             for pull_mode in (True,) if inplace else (False, True):
