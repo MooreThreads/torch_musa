@@ -39,7 +39,6 @@ from torch.utils.checkpoint import (
 )
 from torch.utils.checkpoint import checkpoint as torch_utils_checkpoint
 
-
 # Experimental public API. Keep this surface intentionally small.
 __all__ = [
     "HybridCheckpointConfig",
@@ -153,6 +152,7 @@ class _HybridOffloadTensorState:
     numel: int
     buffer_id: Optional[int] = None
     cpu_backup: Optional[torch.Tensor] = None
+    stride: Optional[Tuple[int, ...]] = None
 
     def is_pinned(self) -> bool:
         if self.cpu_backup is not None:
@@ -211,7 +211,7 @@ class _HybridOffloadHandler:
 
     @staticmethod
     def _normalize_bucket_bytes_config(
-        offload_bucket_bytes: Optional[Union[int, Sequence[int]]]
+        offload_bucket_bytes: Optional[Union[int, Sequence[int]]],
     ) -> Optional[Tuple[int, ...]]:
         if offload_bucket_bytes is None:
             return None
@@ -407,14 +407,38 @@ class _HybridOffloadHandler:
         return ((value + multiple - 1) // multiple) * multiple
 
     @staticmethod
+    def _preserved_stride(src_tensor) -> Optional[Tuple[int, ...]]:
+        # Only dense, non-overlapping views fit in numel elements. Preserve
+        # transpose-like SDPA outputs without reserving gaps or overlapping
+        # destinations for slices and expanded tensors.
+        if src_tensor.layout != torch.strided or src_tensor.numel() == 0:
+            return None
+        expected_stride = 1
+        for size, stride in sorted(
+            zip(src_tensor.size(), src_tensor.stride()), key=lambda item: item[1]
+        ):
+            if size <= 1:
+                continue
+            if stride != expected_stride:
+                return None
+            expected_stride *= size
+        return tuple(src_tensor.stride())
+
+    @staticmethod
     def _make_cpu_backup(src_tensor, pin_memory=True):
-        cpu_backup = torch.empty(
-            src_tensor.size(),
-            dtype=src_tensor.dtype,
-            layout=src_tensor.layout,
-            device="cpu",
-            pin_memory=pin_memory,
-        )
+        stride = _HybridOffloadHandler._preserved_stride(src_tensor)
+        options = {
+            "dtype": src_tensor.dtype,
+            "device": "cpu",
+            "pin_memory": pin_memory,
+        }
+        if stride is None:
+            cpu_backup = torch.empty(
+                src_tensor.size(), layout=src_tensor.layout, **options
+            )
+        else:
+            # Matching dense strides let MUSA copy_ use a direct DtoH memcpy.
+            cpu_backup = torch.empty_strided(src_tensor.size(), stride, **options)
         cpu_backup.copy_(src_tensor, non_blocking=pin_memory)
         return cpu_backup
 
@@ -486,9 +510,15 @@ class _HybridOffloadHandler:
 
     @staticmethod
     def _buffer_view(
-        bucket_buffer: _HybridOffloadBuffer, shape: torch.Size, numel: int
+        bucket_buffer: _HybridOffloadBuffer,
+        shape: torch.Size,
+        numel: int,
+        stride: Optional[Tuple[int, ...]] = None,
     ) -> torch.Tensor:
-        return bucket_buffer.buffer.narrow(0, 0, numel).view(shape)
+        buffer = bucket_buffer.buffer.narrow(0, 0, numel)
+        return (
+            buffer.view(shape) if stride is None else buffer.as_strided(shape, stride)
+        )
 
     def _release_step_bucket_buffers(self):
         # Buffers stay inflight for the whole step so asynchronous H2D reloads
@@ -529,11 +559,19 @@ class _HybridOffloadHandler:
                 shape=src_tensor.size(),
                 numel=src_tensor.numel(),
                 cpu_backup=cpu_backup,
+                stride=(
+                    tuple(cpu_backup.stride())
+                    if cpu_backup.layout == torch.strided
+                    else None
+                ),
             )
 
         bucket_buffer = self._acquire_bucket_buffer(src_tensor)
         cpu_backup = self._buffer_view(
-            bucket_buffer, src_tensor.size(), src_tensor.numel()
+            bucket_buffer,
+            src_tensor.size(),
+            src_tensor.numel(),
+            self._preserved_stride(src_tensor),
         )
         cpu_backup.copy_(src_tensor, non_blocking=pin_memory)
         return _HybridOffloadTensorState(
@@ -541,6 +579,7 @@ class _HybridOffloadHandler:
             shape=src_tensor.size(),
             numel=src_tensor.numel(),
             buffer_id=bucket_buffer.buffer_id,
+            stride=tuple(cpu_backup.stride()),
         )
 
     def _resolve_cpu_backup(self, state: _HybridOffloadTensorState) -> torch.Tensor:
@@ -555,7 +594,7 @@ class _HybridOffloadHandler:
         if bucket_buffer is None:
             self._record_bucket_fallback("missing_buffer_state")
             raise AssertionError("Pinned offload bucket buffer not found during reload")
-        return self._buffer_view(bucket_buffer, state.shape, state.numel)
+        return self._buffer_view(bucket_buffer, state.shape, state.numel, state.stride)
 
     def reload(self, state, non_blocking=None, reload_buffer=None):
         """Reload one offloaded tensor state onto its original device."""
