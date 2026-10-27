@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from torch_musa import testing
 
 real_dtypes = [torch.float32, torch.float64]
 complex_dtypes = [torch.complex64, torch.complex128]
@@ -16,7 +17,7 @@ fft_inputs = [
 ]
 
 
-@pytest.mark.parametrize("dtype", complex_dtypes+real_dtypes)
+@pytest.mark.parametrize("dtype", complex_dtypes + real_dtypes)
 @pytest.mark.parametrize("norm", norm_modes)
 @pytest.mark.parametrize("input_data", fft_inputs)
 def test_fft(dtype, norm, input_data):
@@ -30,7 +31,7 @@ def test_fft(dtype, norm, input_data):
     assert torch.allclose(ref, musa_out, atol=1e-4, rtol=1e-4)
 
 
-@pytest.mark.parametrize("dtype", complex_dtypes+real_dtypes)
+@pytest.mark.parametrize("dtype", complex_dtypes + real_dtypes)
 @pytest.mark.parametrize("norm", norm_modes)
 @pytest.mark.parametrize("input_data", fft_inputs)
 def test_ifft(dtype, norm, input_data):
@@ -71,3 +72,26 @@ def test_irfft(dtype, norm, input_data):
     musa_out = torch.fft.irfft(musa_input, n=cpu_input.shape[-1], norm=norm).cpu()
 
     assert torch.allclose(ref, musa_out, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.skipif(
+    testing.get_musa_arch() < 22,
+    reason="MUSAGraph is not supported on arch older than qy2",
+)
+def test_irfft_musa_graph_capture():
+    """irFFT must stay on device so MUSA graph capture can replay it."""
+    freq = torch.fft.rfft(torch.randn(2, 16, 4)).to(
+        device="musa", dtype=torch.complex64
+    )
+    static_input = freq.clone()
+    expected = torch.fft.irfft(static_input, n=16, dim=1)
+
+    for _ in range(3):
+        torch.fft.irfft(static_input, n=16, dim=1)
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        output = torch.fft.irfft(static_input, n=16, dim=1)
+    graph.replay()
+    torch.musa.synchronize()
+
+    torch.testing.assert_close(output, expected)
