@@ -1,0 +1,13 @@
+diff --git a/aten/src/ATen/NumericUtils.h b/aten/src/ATen/NumericUtils.h
+index b2661ba..817ff44 100644
+--- a/aten/src/ATen/NumericUtils.h
++++ b/aten/src/ATen/NumericUtils.h
+@@ -150,7 +150,7 @@ C10_HOST_DEVICE inline T log(T x) {
+   static_assert(
+       !std::is_same_v<T, double>,
+       "this template must be used with float or less precise type");
+-#if defined(__CUDA_ARCH__) || defined(__HIP_ARCH__)
++#if 0
+   // use __logf fast approximation for peak bandwidth
+   return __logf(x);
+ #else

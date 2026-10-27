@@ -33,6 +33,21 @@ skip_if_no_scipy = pytest.mark.skipif(
 
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("dtype", float_dtypes)
+def test_exponential_no_zero(dtype):
+    """Check exponential samples near the uniform distribution's upper bound."""
+    generator = torch.Generator(device="musa").manual_seed(42)
+    samples = torch.empty(50_000_000, dtype=dtype, device="musa").exponential_(
+        1.0, generator=generator
+    )
+    lower_bound = torch.finfo(torch.float32).eps / 2
+    minimum = samples.min().item()
+    assert (
+        minimum >= lower_bound
+    ), f"exponential_({dtype}) produced {minimum}, expected >= {lower_bound}"
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("dtype_", float_dtypes)
 @pytest.mark.parametrize("from_", [-42, 0, 4.2])
 @pytest.mark.parametrize("to_", [-4.2, 0, 42])
