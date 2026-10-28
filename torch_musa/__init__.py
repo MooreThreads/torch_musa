@@ -2,14 +2,11 @@
 
 # pylint: disable=wrong-import-position, W0404, C0103, C2801, W0602
 
-import sys
-import warnings
+import json
 import os
-import re
-from typing import NewType, Set, Type, Union
-import contextlib
-
-from packaging.version import Version
+import sys
+import types
+from typing import Set, Type
 
 try:
     from .version import __version__
@@ -24,45 +21,14 @@ def _autoload():
 import torch
 from torch._functorch._aot_autograd.utils import register_graphsafe_rng_device_type
 
-TORCH_MIN_VERSION = Version("2.13.0")
-TORCH_VERSION = Version(torch.__version__).base_version
-if Version(TORCH_VERSION) < TORCH_MIN_VERSION:
-    raise RuntimeError(
-        "torch version must not be less than v2.13.0 when using torch_musa,",
-        " but now torch version is " + torch.__version__,
-    )
-
-if "2.13.0" not in torch.__version__:
-    warnings.warn(
-        "torch version should be v2.13.0 when using torch_musa, but now torch version is "
-        + torch.__version__,
-        UserWarning,
-    )
-
+# torch_musa._MUSAC's PyInit imports this package and looks up
+# `_tensor_classes` (see PyBindTensorTypes in csrc/core/PythonTensor.cpp), so it
+# must exist before the extension is imported. The extension populates the set
+# with the legacy tensor types; `_full` must not rebind it.
 _tensor_classes: Set[Type] = set()
 
 torch.utils.rename_privateuse1_backend("musa")
 register_graphsafe_rng_device_type(torch._C._get_privateuse1_backend_name())
-
-try:
-    import torch_musa._MUSAC
-except ImportError as err:
-    raise ImportError(
-        "Failed to load the torch_musa Python bindings. If torch_musa was "
-        "built with BUILD_PYTHON=OFF, the Python API is not available; use "
-        "the C++ API via find_package(TorchMusa) instead. Otherwise check "
-        "that a conflicting 'torch' or 'torch_musa' package is not shadowing "
-        "the installation."
-    ) from err
-
-# Resolve TORCH_RNG_ALIGN to TORCH_ARCH_MP_COUNT/TORCH_ARCH_MAXTHREADS_PER_MP env vars
-# before any C++ code reads device properties.
-# pylint: disable=wrong-import-order
-from .core.random import align_rng_to_nv_gpu  # noqa: E402
-
-align_rng_to_nv_gpu()
-
-torch._register_device_module("musa", sys.modules[__name__])
 
 setattr(
     torch._C._profiler.ProfilerActivity,
@@ -70,265 +36,132 @@ setattr(
     torch._C._profiler.ProfilerActivity.PrivateUse1,
 )
 
-from torch_musa.distributed import _apply_distributed_patch
+# CUDA keeps `import torch` working on machines without an NVIDIA driver:
+# `torch.cuda` still exists, `is_available()` returns False, and using CUDA
+# raises a clear error. Mirror that for MUSA when the driver library cannot be
+# loaded. torch_musa._MUSAC has a load-time DT_NEEDED chain that ends at
+# libmusa.so.1 (libmublas depends on it), so no Python-level shim can make the
+# extension importable in that case.
+_MUSA_EXT_AVAILABLE = False
+try:
+    import torch_musa._MUSAC  # noqa: F401
 
-from .core import (
-    current_blas_handle,
-    current_blaslt_handle,
-)
-from .core.device import (
-    Device as device,
-    DeviceOf as device_of,
-    set_device,
-    current_device,
-    is_available,
-    _is_compiled,
-    device_count,
-    synchronize,
-    get_device_name,
-    get_device_capability,
-    get_device_properties,
-    can_device_access_peer,
-    _exchange_device,
-    _maybe_exchange_device,
-    _DeviceGuard,
-    register_musa_hook,
-    get_arch_list,
-    get_gencode_flags,
-    set_sync_debug_mode,
-    get_sync_debug_mode,
-    is_bf16_supported,
-    is_tf32_supported,
-)
-
-register_musa_hook()
-
-from .core.stream import (
-    _set_stream_by_id,
-    set_stream,
-    current_stream,
-    default_stream,
-    get_stream_from_external,
-    ExternalStream,
-    StreamContext,
-    stream,
-    Stream,
-    Event,
-)
-from .core import ipc
-from .core import amp
-from .core.amp.common import (
-    amp_definitely_not_available,
-    get_amp_supported_dtype,
-)
-
-from .core.serialization import register_deserialization
-
-from .core import memory
-from .core.memory import *
-
-from .core import _lazy_init as _lazy_init_mod
-
-_lazy_init = _lazy_init_mod._lazy_init
-_lazy_call = _lazy_init_mod._lazy_call
-_is_in_bad_fork = _lazy_init_mod._is_in_bad_fork
-is_initialized = _lazy_init_mod.is_initialized
-musart = _lazy_init_mod.musart
-
-# `_initialized` is deliberately not assigned above like its neighbors.  Rebinding a
-# name to a *function* is safe -- the function object never changes, only what it
-# returns -- but `_initialized` is a plain mutable `False`/`True`, so a static
-# assignment here would capture today's value, not the name, and the rebinding that
-# `_lazy_init()` performs inside `core/_lazy_init` could never reach that copy. Resolve
-# it lazily instead, in `__getattr__` below, so `core/_lazy_init` stays the single
-# source of truth.
-
-
-def __getattr__(name):
-    """Resolve mutable lazy-init state against the module that owns it (PEP 562).
-
-    PyTorch probes backend modules with `getattr(device_module, "_initialized", False)`.
-    `torch.utils.checkpoint` uses that flag to decide whether to stash the device RNG
-    state in the forward pass and replay it in the backward recompute, so a value stuck
-    at `False` silently downgrades `preserve_rng_state=True` to CPU-RNG-only: every
-    stochastic op inside a checkpointed region redraws, and the gradient is wrong with
-    no error and no warning.  `torch.musa` is this module (see `torch._register_device_module`),
-    which is why the flag has to be live here and not only in the submodule.
-    """
-    if name == "_initialized":
-        return _lazy_init_mod._initialized
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-from .core.ops import *
-
-from .core.random import *
-
-torch.random.fork_rng = fork_rng
-
-from .core.mudnn import *
-from .core.musa import *
-
-_POOL_HANDLE = NewType("_POOL_HANDLE", tuple[int, int])
-
-from .musa_graph import *
-
-from .core import mccl
-
-# A hack to get `torch.backends.mudnn` functions/attributes. This allows users to use cudnn
-# equivalent functions like `torch.backends.mudnn.allow_tf32 = True`
-torch.backends.__setattr__("mudnn", sys.modules["torch_musa.core.mudnn"])
-torch.backends.__setattr__("musa", sys.modules["torch_musa.core.musa"])
-
-register_deserialization()
-
-
-def _sleep(cycles):
-    torch_musa._MUSAC._musa_sleep(cycles)
-
-
-setattr(torch.version, "musa", torch_musa._MUSAC._musa_version)
-
-from .core.tensor_attrs import set_torch_attributes
-from .core.module_attrs import set_module_attributes
-from .core.storage import set_storage_attributes
-
-from .profiler import set_profiler_attributes
-
-from .utils import *
-
-
-def set_attributes():
-    """Set attributes for torch."""
-    set_torch_attributes()
-    set_module_attributes()
-    set_storage_attributes()
-    set_profiler_attributes()
-
-
-set_attributes()
-
-
-def _apply_sharded_grad_scaler_patch():
-    # avoid weird issue (torch.musa.is_available() is False in triton/backends/mtgpu/driver.py)
-    # which caused by circular import when using triton.
-    # pylint: disable=import-outside-toplevel, unused-import
-    from torch.distributed.fsdp import sharded_grad_scaler
-
-    torch.distributed.fsdp.sharded_grad_scaler.ShardedGradScaler = (
-        torch_musa.distributed.fsdp.ShardedGradScaler
-    )
-
-
-def _apply_patches():
-    _apply_distributed_patch()
-    _apply_sharded_grad_scaler_patch()
-
-
-_apply_patches()
-
-
-def ipc_collect():
-    _lazy_init()
-    return _MUSAC._musa_ipc_collect()
-
-
-from .core.reductions import init_reductions
-
-init_reductions()
-
-# Avoiding load all modules of torch._inductor before registing our
-# inductor backend, but things works not well if using the registration way of
-# custom device that provided by PyTorch, thus we use `_init_inductor_backend_registration`
-# as interface for custom device registration.
-# see patch torch_patches/torch__inductor_codegen_common.py.patch
-from ._dynamo import *
-from ._inductor import _init_inductor_backend_registration  # for internal usage
-
-
-def overwrite_cuda_api():
-    torch.cuda._lazy_init = _lazy_init
-    torch.cuda._lazy_call = _lazy_call
-
-
-overwrite_cuda_api()
-
-from .core.ao import *
-
-from .core.ao.register_helper import _register_ao_intrinsic_modules
-
-_register_ao_intrinsic_modules()
-
-# TODO: more elegant patching
-setattr(
-    torch._C,
-    "_conv_determine_backend_memory_format",
-    torch_musa._MUSAC._conv_determine_backend_memory_format,
-)
+    _MUSA_EXT_AVAILABLE = True
+except ImportError as err:
+    if "libmusa.so" not in str(err):
+        raise ImportError(
+            "Please try running Python from a different directory!"
+        ) from err
 
 AcceleratorError = torch._C.AcceleratorError
 OutOfMemoryError = torch._C.OutOfMemoryError
 
 
-# pylint: disable=missing-function-docstring
-def parseEnvForUMM():
-    val = os.getenv("PYTORCH_MUSA_ALLOC_CONF")
-    os.environ["CPU_UNIFIED_FLAG"] = "False"  # inner flag, not exposed to user
-    if val is not None:
-        config = val
-        options = re.split(r"[\s,]+", config.strip())
-        for option in options:
-            kv = re.split(r"[:]+", option.strip())
-            if len(kv) == 2:
-                if kv[0] == "cpu":
-                    if kv[1] == "unified":
-                        torch_musa._MUSAC._musa_register_unified_cpu_allocator()
-                        os.environ["CPU_UNIFIED_FLAG"] = "True"
-                        return
+def __getattr__(name):
+    """Forward lookups to the regular initialization module.
 
-
-parseEnvForUMM()
-
-
-@contextlib.contextmanager
-def use_unified_cpu_allocator():
-    r"""A context manager that use unified cpu allocator,
-    enabling GPU access to CPU-allocated memory.
-
-    Args:
-      None
-
-    .. note::
-        unified cpu allocator works in context
+    ``_full`` registers ``torch.musa`` as this package while it is still being
+    imported, so submodules such as ``torch_musa._dynamo`` can reach names
+    like ``torch.musa.device_count`` through this hook before the final
+    ``globals().update`` below.
     """
-    torch_musa._MUSAC._musa_register_unified_cpu_allocator()
-    os.environ["CPU_UNIFIED_FLAG"] = "True"
+    impl = sys.modules.get(f"{__name__}._full")
+    if impl is not None:
+        try:
+            return getattr(impl, name)
+        except AttributeError:
+            pass
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+if _MUSA_EXT_AVAILABLE:
+    from . import _full as _impl
+
+    globals().update(
+        {
+            name: value
+            for name, value in vars(_impl).items()
+            if not name.startswith("__")
+        }
+    )
+else:
+    _initialized = False
+    _NO_DRIVER_MSG = (
+        "Found no driver on your system. Please check that you have a "
+        "Mthreads GPU and installed a driver"
+    )
+
+    def is_available() -> bool:
+        return False
+
+    def device_count() -> int:
+        return 0
+
+    def is_initialized() -> bool:
+        return False
+
+    def is_bf16_supported(*_args, **_kwargs) -> bool:
+        return False
+
+    def is_tf32_supported(*_args, **_kwargs) -> bool:
+        return False
+
+    def _lazy_init(*args, **kwargs):
+        raise RuntimeError(_NO_DRIVER_MSG)
+
+    # Anything that must touch a device raises, mirroring torch.cuda on a
+    # driverless machine (`AttributeError` would be misleading here).
+    current_device = set_device = synchronize = _lazy_init
+    get_device_name = get_device_capability = get_device_properties = _lazy_init
+    can_device_access_peer = current_stream = default_stream = set_stream = _lazy_init
+
+    # torch.version.cuda still reports the build-time CUDA version on a
+    # driverless machine; keep the same behaviour for MUSA. Build helpers read
+    # this (see torch_musa/utils/musa_extension.py).
     try:
-        yield
-    finally:
-        torch_musa._MUSAC._musa_reset_unified_cpu_allocator()
-        os.environ["CPU_UNIFIED_FLAG"] = "False"
+        with open(
+            os.path.join(os.path.dirname(__file__), "share", "musa_versions.json"),
+            encoding="utf-8",
+        ) as version_file:
+            _real_version = int(json.load(version_file)["REAL_MUSA_VERSION"])
+        _major, _minor, _patch = (
+            _real_version // 1000,
+            (_real_version % 1000) // 10,
+            _real_version % 10,
+        )
+        torch.version.musa = str(_major * 10000 + _minor * 100 + _patch)
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
 
+    torch._register_device_module("musa", sys.modules[__name__])
 
-@contextlib.contextmanager
-def use_unified_allocator():
-    r"""A context manager that use unified allocator.
-    enabling GPU and CPU access GPU-allocated and CPU-allocated
-    memory.
+    # Parts of torch_musa.core (e.g. core/storage.py) import torch_musa._MUSAC
+    # at module level, and core/device.py reads a few attributes from it. A
+    # module proxy keeps those imports working without the driver; anything that
+    # really needs the extension is treated as missing.
+    _MUSAC = types.ModuleType("torch_musa._MUSAC")
 
-    Args:
-      None
+    def _musac_missing(name):
+        raise AttributeError(name)
 
-    .. note::
-        unified allocator works in context
-    """
-    torch_musa._MUSAC._musa_register_unified_cpu_allocator()
-    os.environ["CPU_UNIFIED_FLAG"] = "True"
-    try:
-        alloc = torch_musa._MUSAC._get_musa_unified_allocator()
-        pool = torch.musa.MemPool(alloc)
-        with torch.musa.use_mem_pool(pool):
-            yield
-    finally:
-        torch_musa._MUSAC._musa_reset_unified_cpu_allocator()
-        os.environ["CPU_UNIFIED_FLAG"] = "False"
+    _MUSAC.__getattr__ = _musac_missing
+
+    class _MusaDeviceProperties:
+        """Placeholder for core/device.py's module-level annotation."""
+
+    def _musa_unavailable(*args, **kwargs):
+        raise RuntimeError(_NO_DRIVER_MSG)
+
+    _MUSAC._MusaDeviceProperties = _MusaDeviceProperties
+    _MUSAC._musa_exchangeDevice = _musa_unavailable
+    _MUSAC._musa_maybeExchangeDevice = _musa_unavailable
+    sys.modules["torch_musa._MUSAC"] = _MUSAC
+
+    # The MUSA-patched torch tree references torch_musa's fused intrinsic
+    # modules (ConvSiLU2d, ConvAddSiLU2d, ...) from
+    # torch/ao/quantization/fx/_lower_to_native_backend.py. Registering them is
+    # pure Python and must happen even without a driver, otherwise importing
+    # torch.ao.quantization.fx (and therefore torchada / inductor) fails.
+    from .core.ao.register_helper import _register_ao_intrinsic_modules
+
+    _register_ao_intrinsic_modules()

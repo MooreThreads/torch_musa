@@ -77,6 +77,7 @@ def freeze_rng_state():
     """
     with no_dispatch(), disable_functorch():
         rng_state = torch.get_rng_state()
+        musa_rng_state = None
         if torch_musa.is_available():
             musa_rng_state = torch_musa.get_rng_state()
     try:
@@ -91,7 +92,7 @@ def freeze_rng_state():
         #
         # NB: Mode disable is to avoid running cross-ref tests on thes seeding
         with no_dispatch(), disable_functorch():
-            if torch_musa.is_available():
+            if musa_rng_state is not None:
                 torch_musa.set_rng_state(musa_rng_state)
             torch.set_rng_state(rng_state)
 
