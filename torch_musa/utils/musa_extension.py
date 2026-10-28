@@ -38,7 +38,6 @@ from torch.utils.cpp_extension import (
 )
 import torch_musa
 
-
 if os.getenv("MAX_JOBS") is None:
     os.environ["MAX_JOBS"] = str(multiprocessing.cpu_count())
 
@@ -843,7 +842,13 @@ def _get_musa_arch_flags():
             "If this is not desired, please set os.environ['TORCH_MUSA_ARCH_LIST']."
         )
         arch_list = []
-        for i in range(torch.musa.device_count()):
+        device_count = torch.musa.device_count()
+        if device_count == 0:
+            raise RuntimeError(
+                "TORCH_MUSA_ARCH_LIST must be set when no MUSA device is visible, "
+                'e.g. TORCH_MUSA_ARCH_LIST="10;21;22;31;32"'
+            )
+        for i in range(device_count):
             capability = torch.musa.get_device_capability(i)
             supported_mp = [int(arch) for arch in torch.musa.get_arch_list()]
             max_supported_mp = max((mp // 10, mp % 10) for mp in supported_mp)
