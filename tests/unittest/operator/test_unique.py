@@ -155,3 +155,25 @@ def test_unique_dim(input_data, data_type, return_inverse, return_counts):
         )
         test.check_result()
         test.check_grad_fn()
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+def test_unique_dim_deterministic():
+    input_tensor = torch.tensor(
+        [
+            [[0.0, 0.0], [2.0, 0.0]],
+            [[0.0, 1.0], [0.0, 0.0]],
+        ]
+    )
+    test = testing.OpTest(
+        func=torch.unique,
+        input_args={
+            "input": input_tensor,
+            "dim": -1,
+            "sorted": True,
+            "return_inverse": True,
+            "return_counts": True,
+        },
+        comparators=testing.DefaultComparator(abs_diff=1e-5, rel_diff=1e-6),
+    )
+    test.check_result()
