@@ -20,6 +20,19 @@
 namespace at {
 namespace musa {
 
+Tensor PrepareElementwiseOperand(const Tensor& operand, const Tensor& output) {
+  const auto output_memory_format = output.suggest_memory_format();
+  Tensor prepared = operand;
+  if (operand.dim() < output.dim()) {
+    auto sizes = DimVector(output.dim() - operand.dim(), 1);
+    sizes.insert(sizes.end(), operand.sizes().begin(), operand.sizes().end());
+    prepared = operand.view(sizes);
+  }
+  return prepared.suggest_memory_format() == output_memory_format
+      ? prepared
+      : FormatContiguous(prepared.alias(), output_memory_format);
+}
+
 namespace {
 
 optional<Scalar> CPUFastScalarMulScalar(const Scalar& l_s, const Scalar& r_s) {

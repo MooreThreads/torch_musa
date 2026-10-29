@@ -64,6 +64,7 @@
 #include "c10/core/ScalarType.h"
 #include "torch_musa/csrc/aten/mudnn/Binary.h"
 #include "torch_musa/csrc/aten/mudnn/Unary.h"
+#include "torch_musa/csrc/aten/ops/ElemwiseHelpers.h"
 #include "torch_musa/csrc/aten/ops/TensorFactory.h"
 #include "torch_musa/csrc/aten/utils/MudnnUtils.h"
 #include "torch_musa/csrc/aten/utils/Utils.h"
@@ -294,21 +295,8 @@ void BinaryCall(
   }
   other_tmp =
       alpha_scalar.equal(1) ? other_tmp : at::mul(other_tmp, alpha_scalar);
-  Tensor self_;
-  Tensor other_;
-
-  const auto out_memory_format = output.suggest_memory_format();
-
-  if (self_tmp.suggest_memory_format() != out_memory_format) {
-    self_ = FormatContiguous(self_tmp, out_memory_format);
-  } else {
-    self_ = self_tmp;
-  }
-  if (other_tmp.suggest_memory_format() != out_memory_format) {
-    other_ = FormatContiguous(other_tmp, out_memory_format);
-  } else {
-    other_ = other_tmp;
-  }
+  Tensor self_ = PrepareElementwiseOperand(self_tmp, output);
+  Tensor other_ = PrepareElementwiseOperand(other_tmp, output);
 
   if (m == BINARY_MODE::MAX && self_.scalar_type() == ScalarType::Double) {
     auto iter = TensorIterator::binary_op(output, self_, other_);
@@ -351,7 +339,7 @@ extern void check_inplace(
     IntArrayRef sizes,
     const TensorOptions& options);
 
-Tensor Binary(
+Tensor BinaryImpl(
     const std::string op_name,
     const Tensor& self,
     const Tensor& other,
@@ -387,8 +375,13 @@ Tensor Binary(
   if (IsBoolMode(m)) {
     output_dtype = ScalarType::Bool;
   }
-  auto output_memory_format = self.suggest_memory_format();
-  if (output_memory_format == at::MemoryFormat::Contiguous) {
+
+  auto output_memory_format = at::MemoryFormat::Contiguous;
+  if (output_sizes.size() == self.dim()) {
+    output_memory_format = self.suggest_memory_format();
+  }
+  if (output_memory_format == at::MemoryFormat::Contiguous &&
+      output_sizes.size() == other.dim()) {
     output_memory_format = other.suggest_memory_format();
   }
   output = at::empty(
@@ -415,7 +408,7 @@ Tensor BinarycommonDtype(
       at::musa::ContiguousIfZeroInStrides(self.to(common_dtype));
   Tensor common_other =
       at::musa::ContiguousIfZeroInStrides(other.to(common_dtype));
-  return Binary(op_name, common_self, common_other, m, alpha_scalar);
+  return BinaryImpl(op_name, common_self, common_other, m, alpha_scalar);
 }
 
 void BinarycommonDtypeCall(

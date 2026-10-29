@@ -5,8 +5,8 @@
 #include <ATen/musa/MUSAContext.h>
 #include <ATen/musa/detail/KernelUtils.h>
 #include <ATen/native/SpectralOpsUtils.h>
-#include <c10/musa/MUSAException.h>
 #include <ATen/musa/detail/OffsetCalculator.muh>
+#include "torch_musa/csrc/core/MUSAException.h"
 
 #include <cmath>
 #include <vector>

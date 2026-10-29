@@ -91,6 +91,26 @@ def test_index_put(input_data, dtype, ind_dtype):
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize(
+    "dtype",
+    dtypes
+    + [torch.int8, torch.int16, torch.float64, torch.complex64, torch.complex128],
+)
+def test_index_put_atomic_add(dtype):
+    if testing.get_musa_arch() < 22 and dtype == torch.bfloat16:
+        pytest.skip("BFloat16 requires MP22 or newer")
+    initial = 1 + 2j if dtype.is_complex else 1
+    value = 1 - 1j if dtype.is_complex else 1
+    indices = torch.arange(256, dtype=torch.int64) % 8 + 1
+    values = torch.full((256,), value, dtype=dtype)
+    expected = torch.full((10,), initial, dtype=dtype)
+    expected.index_put_((indices,), values, accumulate=True)
+    actual = torch.full((10,), initial, dtype=dtype, device="musa")
+    actual.index_put_((indices.musa(),), values.musa(), accumulate=True)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize(
     "config",
     [
         # input_shape, value_shape, index_shapes, is_nhwc(optional)

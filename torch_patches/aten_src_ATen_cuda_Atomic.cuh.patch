@@ -1,0 +1,11 @@
+diff --git a/aten/src/ATen/cuda/Atomic.cuh b/aten/src/ATen/cuda/Atomic.cuh
+--- a/aten/src/ATen/cuda/Atomic.cuh
++++ b/aten/src/ATen/cuda/Atomic.cuh
+@@ -57,6 +57,6 @@ struct AtomicFPOp<at::BFloat16> {
+       old = atomicCAS(address_as_ui, assumed, old);
+     } while (assumed != old);
+     bsum.x = (size_t)address & 2 ? (old >> 16) : (old & 0xffff);
+-    return bsum.x;
++    return bsum;
+   }
+ };

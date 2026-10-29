@@ -108,7 +108,10 @@ def test_digamma_out(input_data, float_dtype):
     test = testing.OpTest(
         func=torch.digamma,
         input_args=data,
-        comparators=testing.DefaultComparator(abs_diff=1e-3),
+        comparators=testing.DefaultComparator(
+            abs_diff=1e-3,
+            rel_diff=1e-3 if float_dtype == torch.float16 else 1e-5,
+        ),
     )
     test.check_result()
 

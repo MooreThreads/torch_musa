@@ -61,7 +61,8 @@ size_t get_and_verify_alignment(
     const at::Tensor& input,
     const char* op_name,
     size_t base_offset_bytes = 0) {
-  const size_t min_alignment = std::max(4l, input.element_size());
+  const size_t min_alignment =
+      std::max<size_t>(4, static_cast<size_t>(input.element_size()));
   // Only check the offset since the multicast address is always at least
   // 128-bit aligned
   const size_t input_offset_bytes = base_offset_bytes +

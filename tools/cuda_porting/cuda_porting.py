@@ -221,6 +221,28 @@ def patch_softmax_double_bridge(dst_file: str) -> None:
         dst_source.write(bridge_include + "\n")
 
 
+def patch_empty_tensor_dispatch_key(dst_file: str) -> None:
+    r"""Use the PrivateUse1 dispatch key in copied EmptyTensor.cpp."""
+    normalized = dst_file.replace("\\", "/")
+    if not normalized.endswith("aten/src/ATen/musa/EmptyTensor.cpp"):
+        return
+
+    with open(dst_file, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    cuda_dks = "constexpr c10::DispatchKeySet cuda_dks(c10::DispatchKey::CUDA);"
+    musa_dks = "constexpr c10::DispatchKeySet cuda_dks(c10::DispatchKey::PrivateUse1);"
+    count = content.count(cuda_dks)
+    if count != 2:
+        raise RuntimeError(
+            f"Expected 2 CUDA dispatch keys in {dst_file}, found {count}"
+        )
+
+    updated = content.replace(cuda_dks, musa_dks)
+    with open(dst_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write(updated)
+
+
 def port_cuda(
     pytorch_src_root: str, pytorch_install_root: str, generated_dir: str
 ) -> None:
@@ -251,6 +273,7 @@ def port_cuda(
         "getCUDADeviceAllocator": "getMUSADeviceAllocator",
         "cudaOccupancy": "musaOccupancy",
         "empty_cuda": "empty_musa",
+        "empty_strided_cuda": "empty_strided_musa",
         "cuda_cmake_macros": "musa_cmake_macros",
         "c10_cuda_check_implementation": "c10_musa_check_implementation",
         r"\.cuh>": ".muh>",
@@ -388,6 +411,7 @@ def port_cuda(
                 )
                 patch_memory_access(dst_file)
                 patch_softmax_double_bridge(dst_file)
+                patch_empty_tensor_dispatch_key(dst_file)
 
     # 2. Copy several special files about macros files
     special_copy_files = {

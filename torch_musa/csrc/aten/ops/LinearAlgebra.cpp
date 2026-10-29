@@ -44,18 +44,13 @@ static void LUFactor(
     const Tensor& pivots,
     const Tensor& infos,
     bool compute_pivots) {
-  auto batch_size = at::native::batchCount(input);
-  (void)batch_size; // Silence unused warning in some builds
-  auto m = input.size(-2);
-  auto n = input.size(-1);
   TORCH_CHECK(
       compute_pivots == true,
       "musolver doesnot support pivots == false, musolver 1.4.0, while cusolver support");
-  const auto lu_factor_solver = [batch_size, m, n](
-                                    const Tensor& input,
-                                    const Tensor& pivots,
-                                    const Tensor& infos,
-                                    bool compute_pivots) {
+  const auto lu_factor_solver = [](const Tensor& input,
+                                   const Tensor& pivots,
+                                   const Tensor& infos,
+                                   bool compute_pivots) {
     // CUDA provides cusolver and cublas for LU factorization, but MUSA only
     // provides musolver.
     at::musa::lu_factor_looped_musolver(input, pivots, infos, compute_pivots);

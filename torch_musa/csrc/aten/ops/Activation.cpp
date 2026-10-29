@@ -280,7 +280,7 @@ void UnaryBoolOut(
   }
 }
 
-Tensor Unary(
+Tensor UnaryImpl(
     const std::string& op_name,
     const Tensor& input,
     std::function<void(::musa::dnn::Unary&)> func) {
@@ -372,7 +372,7 @@ void UnaryOut(
 #define DEFINE_ACTIVATE_OP_ARGS(op_name, mode, alpha, beta)        \
   Tensor op_name(const Tensor& input) {                            \
     const c10::musa::MUSAGuard device_guard(input.device());       \
-    return Unary(__func__, input, [](::musa::dnn::Unary& op) {     \
+    return UnaryImpl(__func__, input, [](::musa::dnn::Unary& op) { \
       SetUnary(op, mode, alpha, beta);                             \
     });                                                            \
   }                                                                \
@@ -462,7 +462,7 @@ at::Tensor Softplus(
     const c10::Scalar& beta,
     const c10::Scalar& threshold) {
   const c10::musa::MUSAGuard device_guard(self.device());
-  return Unary(__func__, self, [&](::musa::dnn::Unary& op) {
+  return UnaryImpl(__func__, self, [&](::musa::dnn::Unary& op) {
     SetUnary(op, UNARY_MODE::SOFTPLUS, beta.to<float>(), threshold.to<float>());
   });
 }
@@ -486,7 +486,7 @@ Tensor Gelu(const Tensor& self, c10::string_view approximate) {
       : UNARY_MODE::GELU_TANH;
 
   const c10::musa::MUSAGuard device_guard(self.device());
-  return Unary(
+  return UnaryImpl(
       __func__, self, [&](::musa::dnn::Unary& op) { SetUnary(op, mode); });
 }
 
@@ -624,7 +624,7 @@ Tensor& LogicalNotOut(const Tensor& self, Tensor& out) {
 
 Tensor PowScalar(const Tensor& self, const Scalar& value) {
   const c10::musa::MUSAGuard device_guard(self.device());
-  return Unary(__func__, self, [&](::musa::dnn::Unary& op) {
+  return UnaryImpl(__func__, self, [&](::musa::dnn::Unary& op) {
     SetUnary(op, UNARY_MODE::POW, value.to<double>());
   });
 }
@@ -647,7 +647,7 @@ Tensor& PowScalarOut(const Tensor& self, const Scalar& value, Tensor& output) {
 
 Tensor LeakyRelu(const Tensor& input, const Scalar& neg_slope) {
   const c10::musa::MUSAGuard device_guard(input.device());
-  return Unary(__func__, input, [&](::musa::dnn::Unary& op) {
+  return UnaryImpl(__func__, input, [&](::musa::dnn::Unary& op) {
     SetUnary(op, UNARY_MODE::LEAKY_RELU, neg_slope.to<double>());
   });
 }
@@ -835,7 +835,7 @@ Tensor& LogSigmoidBackwardOut(
   Tensor op_name(const Tensor& input) {                              \
     const c10::musa::MUSAGuard device_guard(input.device());         \
     if (input.is_floating_point()) {                                 \
-      return Unary(__func__, input, [](::musa::dnn::Unary& op) {     \
+      return UnaryImpl(__func__, input, [](::musa::dnn::Unary& op) { \
         SetUnary(op, mode);                                          \
       });                                                            \
     } else {                                                         \

@@ -20,6 +20,8 @@ using BINARY_MODE = ::musa::dnn::Binary::Mode;
 using UNARY_MODE = ::musa::dnn::Unary::Mode;
 using TERNARY_MODE = ::musa::dnn::Ternary::Mode;
 
+Tensor PrepareElementwiseOperand(const Tensor& operand, const Tensor& output);
+
 Scalar CPUScalarMulScalar(const Tensor& l_t, const Scalar& r_s);
 
 Scalar CPUScalarReciprocal(const Scalar& input);

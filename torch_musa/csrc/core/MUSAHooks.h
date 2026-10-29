@@ -49,7 +49,7 @@ struct MUSAHooks : MUSAHooksInterface {
 
   void deviceSynchronize(DeviceIndex device_index) const override;
 
-  bool hasMUSART() const;
+  bool hasMUSART() const override;
 };
 
 } // namespace at::musa::detail
