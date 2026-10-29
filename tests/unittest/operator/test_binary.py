@@ -3,6 +3,7 @@
 # pylint: disable=missing-function-docstring, redefined-outer-name, unused-import, W0106
 import random
 import copy
+import math
 import pytest
 import torch
 import torch_musa
@@ -89,6 +90,96 @@ def test_binary(input_data, dtype, other_dtype, func):
 @pytest.mark.parametrize("input_data", input_datas)
 def test_maximum_double(input_data):
     function(input_data, torch.float64, torch.float64, torch.maximum)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize(
+    "ndim,operand_rank,strided",
+    [
+        (ndim, operand_rank, strided)
+        for ndim in (4, 5)
+        for operand_rank in range(ndim + 1)
+        for strided in ((False, True) if operand_rank else (False,))
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "func,operand_name",
+    [
+        (torch.eq, "other"),
+        (torch.add, "other"),
+        (torch.maximum, "other"),
+    ],
+)
+def test_binary_broadcast_layout(
+    ndim, operand_rank, strided, reverse, func, operand_name
+):
+    shape = (2, 3, 4, 6) if ndim == 4 else (2, 3, 4, 5, 6)
+    memory_format = torch.channels_last if ndim == 4 else torch.channels_last_3d
+    inputs = (
+        torch.arange(math.prod(shape), dtype=torch.float32).reshape(shape) / 8
+    ).to(memory_format=memory_format)
+    other_shape = shape[ndim - operand_rank :]
+    other = (
+        torch.arange(math.prod(other_shape), dtype=torch.float32).reshape(other_shape)
+        / 8
+    )
+    if strided:
+        other = torch.stack((other, other), dim=-1)[..., 0]
+    left, right = (other, inputs) if reverse else (inputs, other)
+    test = testing.OpTest(func=func, input_args={"input": left, operand_name: right})
+    test.check_result()
+
+    expected = func(left, right)
+    output = torch.empty_like(inputs, device="musa", dtype=expected.dtype)
+    output_pointer = output.data_ptr()
+    output_stride = output.stride()
+    func(left.to("musa"), right.to("musa"), out=output)
+    assert output.data_ptr() == output_pointer
+    assert output.stride() == output_stride
+    torch.testing.assert_close(output.cpu(), expected)
+
+    if not reverse and func != torch.maximum:
+        inplace_test = testing.InplaceOpChek(
+            func_name=func.__name__ + "_",
+            self_tensor=inputs,
+            input_args={operand_name: other},
+        )
+        inplace_test.check_address()
+        inplace_test.check_res()
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize(
+    "shape,memory_format",
+    [
+        ((2, 3, 4, 4), torch.channels_last),
+        ((2, 3, 2, 4, 4), torch.channels_last_3d),
+    ],
+)
+@pytest.mark.parametrize("extra_dims", [1, 2])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("func", [torch.maximum, torch.minimum, torch.eq])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_binary_higher_rank_broadcast(
+    shape, memory_format, extra_dims, reverse, func, dtype
+):
+    inputs = torch.randn(shape, dtype=dtype).to(memory_format=memory_format)
+    other = torch.randn((2,) + (1,) * (len(shape) + extra_dims - 1), dtype=dtype)
+    left, right = (other, inputs) if reverse else (inputs, other)
+    expected = func(left, right)
+    musa_left, musa_right = left.to("musa"), right.to("musa")
+    result = func(musa_left, musa_right)
+    torch.testing.assert_close(result.cpu(), expected)
+
+    output = torch.empty(expected.shape, dtype=expected.dtype, device="musa")
+    output_pointer = output.data_ptr()
+    result = func(musa_left, musa_right, out=output)
+    assert result is output
+    assert output.data_ptr() == output_pointer
+    torch.testing.assert_close(output.cpu(), expected)
+    assert musa_left.stride() == left.stride()
+    assert musa_right.stride() == right.stride()
 
 
 STORAGE_DTYPES = [torch.float4_e2m1fn_x2, torch.float8_e8m0fnu]

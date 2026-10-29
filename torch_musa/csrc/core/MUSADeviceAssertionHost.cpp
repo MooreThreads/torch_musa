@@ -1,5 +1,6 @@
 #include <c10/util/Backtrace.h>
 #include <c10/util/Exception.h>
+#include <c10/util/env.h>
 #include <c10/util/irange.h>
 #include <musa_runtime.h>
 
@@ -47,8 +48,7 @@ bool dsa_check_if_all_devices_support_managed_memory() {
 }
 
 bool env_flag_set(const char* env_var_name) {
-  const char* const env_string = std::getenv(env_var_name);
-  return (env_string == nullptr) ? false : std::strcmp(env_string, "0");
+  return c10::utils::check_env(env_var_name).value_or(false);
 }
 
 /// Deleter for UVM/managed memory pointers

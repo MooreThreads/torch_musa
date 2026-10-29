@@ -127,7 +127,7 @@ std::tuple<Tensor, Tensor, Tensor> NativeLayerNorm(
   for (const auto idx : c10::irange(stat_ndim)) {
     stat_shape.push_back(input_shape[idx]);
   }
-  for (const auto C10_UNUSED idx : c10::irange(norm_ndim)) {
+  for ([[maybe_unused]] const auto idx : c10::irange(norm_ndim)) {
     stat_shape.push_back(1);
   }
   mean = mean.view(stat_shape);

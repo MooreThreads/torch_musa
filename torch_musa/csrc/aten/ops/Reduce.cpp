@@ -488,7 +488,7 @@ at::Tensor ProdDimInt(
 
 Tensor& ProdIntOut(
     const Tensor& self,
-    long dim,
+    int64_t dim,
     bool keepdim,
     c10::optional<ScalarType> dtype,
     Tensor& output) {

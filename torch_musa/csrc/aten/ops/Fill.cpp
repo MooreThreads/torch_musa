@@ -4,6 +4,7 @@
 #include <torch/library.h>
 
 #include "torch_musa/csrc/aten/mudnn/Fill.h"
+#include "torch_musa/csrc/aten/ops/ElemwiseHelpers.h"
 #include "torch_musa/csrc/aten/ops/TensorFactory.h"
 #include "torch_musa/csrc/aten/ops/musa/elemwise/Interface.muh"
 #include "torch_musa/csrc/aten/utils/MudnnUtils.h"
@@ -57,7 +58,8 @@ Tensor& FillOp(
         mask->scalar_type() == kBool,
         "masked_fill only supports boolean masks, but got dtype ",
         mask->scalar_type());
-    auto mask_mu = at::musa::CreateMUTensor(mask.value());
+    auto prepared_mask = PrepareElementwiseOperand(mask.value(), self);
+    auto mask_mu = at::musa::CreateMUTensor(prepared_mask);
     CHECK_MUDNN_STATUS(op.Run(h, self_mu, mask_mu), "RunMask");
   } else {
     CHECK_MUDNN_STATUS(op.Run(h, self_mu), "Run");

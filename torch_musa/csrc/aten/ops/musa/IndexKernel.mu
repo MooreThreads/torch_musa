@@ -66,15 +66,7 @@ __device__ __forceinline__ void indexput_io_kernel(
   } else if constexpr (IOType == IndexKernelIOType::ELEMENTWISE) {
     *(scalar_t*)(out_data + offset) = *(scalar_t*)in_data;
   } else {
-    if constexpr (
-        std::is_same<scalar_t, c10::complex<float>>::value ||
-        std::is_same<scalar_t, c10::complex<double>>::value) {
-      at::musa::gpuAtomicAddComplex(
-          (scalar_t*)(out_data + offset), *(scalar_t*)in_data);
-    } else {
-      at::musa::gpuAtomicAdd(
-          (scalar_t*)(out_data + offset), *(scalar_t*)in_data);
-    }
+    at::musa::gpuAtomicAdd((scalar_t*)(out_data + offset), *(scalar_t*)in_data);
   }
 }
 

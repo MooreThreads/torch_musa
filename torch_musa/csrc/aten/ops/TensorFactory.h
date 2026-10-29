@@ -4,6 +4,7 @@
 #include <ATen/Dispatch.h>
 #include <ATen/TensorUtils.h>
 #include <ATen/Utils.h>
+#include <ATen/musa/EmptyTensor.h>
 #include <ATen/native/TensorFactories.h>
 #include <c10/core/Allocator.h>
 #include <c10/core/TensorOptions.h>
@@ -20,37 +21,6 @@
 #include "torch_musa/csrc/core/MUSAGuard.h"
 
 namespace at {
-namespace detail {
-Tensor empty_musa(
-    IntArrayRef size,
-    c10::optional<ScalarType> dtype_opt,
-    c10::optional<Layout> layout_opt,
-    c10::optional<Device> device_opt,
-    c10::optional<bool> pin_memory_opt,
-    c10::optional<c10::MemoryFormat> memory_format_opt);
-
-TensorBase empty_musa(IntArrayRef size, const TensorOptions& options);
-
-Tensor empty_strided_musa(
-    IntArrayRef size,
-    IntArrayRef stride,
-    c10::optional<ScalarType> dtype_opt,
-    c10::optional<Layout> layout_opt,
-    c10::optional<Device> device_opt,
-    c10::optional<bool> pin_memory_opt);
-
-Tensor empty_strided_musa(
-    IntArrayRef sizes,
-    IntArrayRef strides,
-    const TensorOptions& options);
-
-TensorBase empty_strided_musa(
-    IntArrayRef size,
-    IntArrayRef stride,
-    ScalarType dtype,
-    std::optional<Device> device_opt);
-
-} // namespace detail
 
 namespace musa {
 
