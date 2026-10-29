@@ -5462,15 +5462,30 @@ c10::intrusive_ptr<Work> ProcessGroupMCCL::alltoall_base(
                 peer_offsets.end());
           }
 #endif
+          // Empty views return nullptr from data_ptr() even when their backing
+          // storage belongs to a registered symmetric window. Preserve the
+          // storage address and view offset so zero-send ranks can still
+          // resolve their symmetric window instead of falling back to
+          // kernel/P2P while peers use CE, which would hang.
+          void* input_ptr = input.data_ptr();
+          void* output_ptr = output.data_ptr();
+          if (input.numel() == 0 && input.storage().nbytes() != 0) {
+            input_ptr = static_cast<char*>(input.storage().data_ptr().get()) +
+                input.storage_offset() * input.element_size();
+          }
+          if (output.numel() == 0 && output.storage().nbytes() != 0) {
+            output_ptr = static_cast<char*>(output.storage().data_ptr().get()) +
+                output.storage_offset() * output.element_size();
+          }
           return all2all_single_unequal_split_impl(
-              input.data_ptr(),
+              input_ptr,
               send_lengths.data(),
 #ifdef MCCL_ALLTOALLV_SUPPORTED
               global_send_offsets.data(),
 #else
               send_offsets.data(),
 #endif
-              output.data_ptr(),
+              output_ptr,
               recv_lengths.data(),
               recv_offsets.data(),
               input.element_size(),

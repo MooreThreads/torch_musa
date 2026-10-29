@@ -179,6 +179,36 @@ class TestMCCLACECollectiveOps(FSDPTest):
             self._test_all_to_all_single,
         )
 
+    def test_all_to_all_single_empty_symmetric_views(self):
+        """Verify empty send views do not cause divergent CE communication paths.
+
+        Only rank 0 sends data, while every rank receives one element from it.
+        Other ranks send zero elements using empty views of symmetric storage,
+        which must still resolve to symmetric windows and participate in CE.
+        """
+        input_split_sizes = [int(self.rank == 0)] * self.world_size
+        output_split_sizes = [int(src_rank == 0) for src_rank in range(self.world_size)]
+        input_numel = sum(input_split_sizes)
+        self._run_collective_parity_test(
+            symm_tensor_shapes={
+                "input": (self.world_size + 1,),
+                "result": (1,),
+            },
+            golden_tensor_shapes={
+                "input": (self.world_size + 1,),
+                "result": (1,),
+            },
+            input_name="input",
+            result_name="result",
+            collective_fn=lambda group, tensors: dist.all_to_all_single(
+                tensors["result"],
+                tensors["input"][1 : 1 + input_numel],
+                output_split_sizes=output_split_sizes,
+                input_split_sizes=input_split_sizes,
+                group=group,
+            ),
+        )
+
     def _test_all_to_all_single(self, input_meta_infos):
         input_split_sizes, output_split_sizes, input_numel, output_numel = (
             input_meta_infos
