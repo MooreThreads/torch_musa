@@ -1,4 +1,5 @@
 #include <torch/csrc/distributed/c10d/symm_mem/SymmetricMemory.hpp>
+#include <torch/csrc/profiler/api.h>
 
 #include <cstdint>
 #include <cstdlib>
@@ -79,6 +80,8 @@ struct ACECollCommunicator {
   struct ACEGraphInfo reduce_scatter_pull_mode_info_;
   struct ACEGraphInfo reduce_scatter_push_mode_info_;
   struct ACEGraphInfo all_reduce_info_;
+  bool profiled_{false};
+  std::string profiler_trace_id_;
 };
 
 void pullModeAllGatherInit(
@@ -704,6 +707,36 @@ void graphCollectiveInit(ACECollCommunicator* communicator) {
   reduceScatterInit(communicator, /*pull_mode=*/false);
   reduceScatterInit(communicator, /*pull_mode=*/true);
   allReduceInit(communicator);
+  communicator->profiled_ = torch::profiler::impl::profilerEnabled();
+  if (communicator->profiled_) {
+    communicator->profiler_trace_id_ =
+        torch::profiler::impl::getProfilerConfig().trace_id;
+  }
+}
+
+void ensureCollectiveGraphsProfiled(ACECollCommunicator* communicator) {
+  if (!torch::profiler::impl::profilerEnabled()) {
+    return;
+  }
+  const auto trace_id = torch::profiler::impl::getProfilerConfig().trace_id;
+  if (communicator->profiled_ && communicator->profiler_trace_id_ == trace_id) {
+    return;
+  }
+
+  C10_MUSA_CHECK(musaStreamSynchronize(at::musa::getCurrentMUSAStream()));
+  for (auto* graph_info :
+       {&communicator->all_gather_pull_mode_info_,
+        &communicator->all_gather_v_pull_mode_info_,
+        &communicator->reduce_scatter_pull_mode_info_,
+        &communicator->reduce_scatter_push_mode_info_,
+        &communicator->all_reduce_info_}) {
+    C10_MUSA_CHECK(musaGraphExecDestroy(graph_info->graphExec));
+    C10_MUSA_CHECK(musaGraphDestroy(graph_info->graph));
+    const auto sequence = graph_info->seqNum;
+    *graph_info = {};
+    graph_info->seqNum = sequence;
+  }
+  graphCollectiveInit(communicator);
 }
 
 using CommunicatorKey = std::pair<std::string, c10::DeviceIndex>;
@@ -770,6 +803,7 @@ void lowContentionAllGather(
   }
   void* dst_ptr = output_tensor.data_ptr();
   auto* communicator = (it->second).get();
+  ensureCollectiveGraphsProfiled(communicator);
   pullModeGraphAllGatherUpdateParams(
       communicator,
       input_hdl->get_buffer_ptrs(),
@@ -892,6 +926,7 @@ void lowContentionAllGatherVSingle(
   }
 
   auto* communicator = (it->second).get();
+  ensureCollectiveGraphsProfiled(communicator);
   pullModeGraphAllGatherVUpdateParams(
       communicator,
       input_hdl->get_buffer_ptrs(),
@@ -1004,6 +1039,7 @@ void lowContentionReduceScatter(
     graphCollectiveInit((it->second).get());
   }
   auto* communicator = (it->second).get();
+  ensureCollectiveGraphsProfiled(communicator);
 
   std::vector<void*> src_ptrs = use_pull_mode
       ? input_hdl->get_buffer_ptrs()
@@ -1093,6 +1129,7 @@ void lowContentionAllReduce(
   }
 
   auto* communicator = (it->second).get();
+  ensureCollectiveGraphsProfiled(communicator);
   TORCH_CHECK(
       communicator->rank_ == rank && communicator->world_size_ == world_size,
       "low_contention_allreduce: process group metadata changed");
