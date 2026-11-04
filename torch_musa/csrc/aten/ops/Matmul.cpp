@@ -8,6 +8,7 @@
 #else
 #include <ATen/ops/_addmm_activation_native.h>
 #include <ATen/ops/_efficientzerotensor.h>
+#include <ATen/ops/bmm_native.h>
 #include <ATen/ops/dot_native.h>
 #include <ATen/ops/vdot_native.h>
 #include <ATen/ops/view_as_complex.h>
@@ -169,59 +170,72 @@ Tensor MakeStrictContigAlias(const Tensor& input, bool trans) {
   return alias;
 }
 
-} // namespace
+c10::MaybeOwned<Tensor> PrepareBmmInputForMUDNN(
+    const Tensor& tensor,
+    bool& trans) {
+  const auto tensor_strides = tensor.strides();
+  trans = (tensor_strides[1] == 1) &&
+      (tensor_strides[2] >= std::max<int64_t>(1, tensor.size(1)));
 
-at::Tensor Dot(const at::Tensor& l, const at::Tensor& r) {
-  Tensor out =
-      at::empty({1}, l.options().memory_format(at::MemoryFormat::Contiguous));
+  Tensor tmp = trans ? tensor.transpose(-2, -1) : tensor.alias();
+  if (tmp.is_contiguous()) {
+    tmp.unsafeGetTensorImpl()->empty_tensor_restride(MemoryFormat::Contiguous);
+  }
+  const auto batch = tmp.size(0);
+  const auto rows = tmp.size(1);
+  const auto columns = tmp.size(2);
 
-  DotOut(l, r, out);
-  return out;
+  const auto stride0 = tmp.stride(0);
+  const auto stride1 = tmp.stride(1);
+  const auto stride2 = tmp.stride(2);
+
+  const bool last_dim_contig = (stride2 == 1);
+  const bool contig_expand =
+      (stride1 == columns) && (stride0 == rows * columns || stride0 == 0);
+  const bool contig_transposed =
+      (stride0 == columns && stride1 == columns * batch);
+
+  if (last_dim_contig && (contig_expand || contig_transposed)) {
+    return c10::MaybeOwned<Tensor>::owned(std::move(tmp));
+  }
+  return c10::MaybeOwned<Tensor>::owned(
+      FormatContiguous(tmp, MemoryFormat::Contiguous));
 }
 
-at::Tensor VDot(const Tensor& l, const Tensor& r) {
-  DotCheck(l, r);
+void BmmCall(const Tensor& batch1, const Tensor& batch2, const Tensor& result) {
+  const auto result_strides = result.strides();
+  const auto result_sizes = result.sizes();
+  const bool transpose_result = (!result.is_contiguous()) &&
+      (result_strides[1] == 1) &&
+      ((result_sizes[2] == 1) ||
+       (result_strides[2] >= std::max<int64_t>(1, result_sizes[1])));
+  Tensor lhs = transpose_result ? batch2.transpose(-1, -2) : batch1;
+  Tensor rhs = transpose_result ? batch1.transpose(-1, -2) : batch2;
+  Tensor out = transpose_result ? result.transpose(-1, -2) : result.alias();
+  const bool need_copy = !out.is_contiguous();
+  auto contig_o = need_copy ? at::empty(out.sizes(), out.options())
+                            : FormatContiguous(out, MemoryFormat::Contiguous);
 
-  if (!l.is_complex()) {
-    return Dot(l, r);
+  bool trans_l = false, trans_r = false;
+  auto l = PrepareBmmInputForMUDNN(lhs, trans_l);
+  auto r = PrepareBmmInputForMUDNN(rhs, trans_r);
+
+  auto& h = GetMudnnHandle();
+  auto lmt = CreateMUTensor(*l, false);
+  auto rmt = CreateMUTensor(*r, false);
+  auto rst = CreateMUTensor(contig_o, false);
+
+  // Run muDNN BMM with `c = alpha * a @ b + beta * c`
+  ::musa::dnn::BatchMatMul bmm;
+  const auto mode = at::musa::GetMatmulComputeModeFromCtx(l->scalar_type());
+  SetBatchMatMul(bmm, mode, trans_l, trans_r, 1.0, 0.0, 1.0);
+  CHECK_MUDNN_STATUS(bmm.Run(h, rst, lmt, rmt, InternalMemAlloc), "Run");
+
+  if (need_copy) {
+    out = transpose_result ? (contig_o.transpose(-1, -2)) : contig_o;
+    result.copy_(out);
   }
-
-  if (l._is_zerotensor() || r._is_zerotensor()) {
-    return at::_efficientzerotensor({}, l.options());
-  }
-
-  at::ScalarType real_dtype = c10::toRealValueType(l.scalar_type());
-
-  if (l.numel() == 0) {
-    Tensor x_real = at::zeros({2}, l.options().dtype(real_dtype));
-    return at::view_as_complex(x_real);
-  }
-
-  const c10::musa::MUSAGuard device_guard(l.device());
-
-  const int n = static_cast<int>(l.numel());
-  int incx = static_cast<int>(l.stride(0));
-  int incy = static_cast<int>(r.stride(0));
-  if (n == 1) {
-    incx = 1;
-    incy = 1;
-  }
-
-  return AT_DISPATCH_COMPLEX_TYPES(l.scalar_type(), "vdot", [&] {
-    Tensor result = at::empty({}, l.options());
-
-    at::musa::blas::vdot<scalar_t>(
-        n,
-        l.const_data_ptr<scalar_t>(),
-        incx,
-        r.const_data_ptr<scalar_t>(),
-        incy,
-        result.mutable_data_ptr<scalar_t>());
-
-    return result;
-  });
 }
-// TODO: support vdot.out ops
 
 void BlasBGEMM(
     const Tensor& l,
@@ -287,6 +301,81 @@ void BlasBGEMM(
             stridec,
             batch);
       });
+}
+
+void BmmDispatch(
+    const Tensor& batch1,
+    const Tensor& batch2,
+    const Tensor& result) {
+  if (result.numel() == 0) {
+    return;
+  }
+  if (batch1.size(2) == 0) {
+    result.zero_();
+    return;
+  }
+
+  const auto out_dtype = result.scalar_type();
+  auto& out = const_cast<Tensor&>(result);
+  if (out_dtype == ScalarType::ComplexFloat ||
+      out_dtype == ScalarType::ComplexDouble) {
+    BlasBGEMM(batch1, batch2, out);
+  } else {
+    BmmCall(batch1, batch2, out);
+  }
+}
+
+} // namespace
+
+at::Tensor Dot(const at::Tensor& l, const at::Tensor& r) {
+  Tensor out =
+      at::empty({1}, l.options().memory_format(at::MemoryFormat::Contiguous));
+
+  DotOut(l, r, out);
+  return out;
+}
+
+at::Tensor VDot(const Tensor& l, const Tensor& r) {
+  DotCheck(l, r);
+
+  if (!l.is_complex()) {
+    return Dot(l, r);
+  }
+
+  if (l._is_zerotensor() || r._is_zerotensor()) {
+    return at::_efficientzerotensor({}, l.options());
+  }
+
+  at::ScalarType real_dtype = c10::toRealValueType(l.scalar_type());
+
+  if (l.numel() == 0) {
+    Tensor x_real = at::zeros({2}, l.options().dtype(real_dtype));
+    return at::view_as_complex(x_real);
+  }
+
+  const c10::musa::MUSAGuard device_guard(l.device());
+
+  const int n = static_cast<int>(l.numel());
+  int incx = static_cast<int>(l.stride(0));
+  int incy = static_cast<int>(r.stride(0));
+  if (n == 1) {
+    incx = 1;
+    incy = 1;
+  }
+
+  return AT_DISPATCH_COMPLEX_TYPES(l.scalar_type(), "vdot", [&] {
+    Tensor result = at::empty({}, l.options());
+
+    at::musa::blas::vdot<scalar_t>(
+        n,
+        l.const_data_ptr<scalar_t>(),
+        incx,
+        r.const_data_ptr<scalar_t>(),
+        incy,
+        result.mutable_data_ptr<scalar_t>());
+
+    return result;
+  });
 }
 
 void BlasGEMM(
@@ -414,37 +503,6 @@ void MmCall(
   }
 }
 
-void BmmCall(
-    const Tensor& l,
-    const Tensor& r,
-    Tensor& out,
-    const at::Scalar& alpha = 1,
-    const at::Scalar beta = 0) {
-  if C10_UNLIKELY (l.numel() == 0 || r.numel() == 0) {
-    out.zero_();
-    return;
-  }
-
-  auto& h = GetMudnnHandle();
-  bool trans_l = IsTranspose(l);
-  bool trans_r = IsTranspose(r);
-
-  auto l_alias = MakeStrictContigAlias(l, trans_l);
-  auto lmt = CreateMUTensor(l_alias);
-
-  auto r_alias = MakeStrictContigAlias(r, trans_r);
-  auto rmt = CreateMUTensor(r_alias);
-
-  auto rst = CreateMUTensor(out);
-
-  // Run muDNN BMM with `c = alpha * a @ b + beta * c`
-  ::musa::dnn::BatchMatMul bmm;
-  const auto mode = at::musa::GetMatmulComputeModeFromCtx(l.scalar_type());
-  SetBatchMatMul(
-      bmm, mode, trans_l, trans_r, alpha.to<double>(), beta.to<double>(), 1.0);
-  CHECK_MUDNN_STATUS(bmm.Run(h, rst, lmt, rmt, InternalMemAlloc), "Run");
-}
-
 at::Tensor& AddMmOut(
     const at::Tensor& self,
     const at::Tensor& mat1,
@@ -564,24 +622,9 @@ Tensor Mv(const Tensor& self, const Tensor& vec) {
   return result;
 }
 
-Tensor& BmmOut(const Tensor& self, const Tensor& mat2, Tensor& out) {
-  const auto device_guard = c10::musa::MUSAGuard(self.device());
-  MmCheck(self, mat2);
-  if (out.scalar_type() == ScalarType::ComplexFloat ||
-      out.scalar_type() == ScalarType::ComplexDouble) {
-    BlasBGEMM(self, mat2, out);
-  } else {
-    BmmCall(self, mat2, out);
-  }
-  return out;
-}
-
-Tensor Bmm(const Tensor& self, const Tensor& mat2) {
-  Tensor result = at::empty(
-      {self.size(0), self.size(1), mat2.size(2)},
-      self.options().memory_format(at::MemoryFormat::Contiguous));
-  BmmOut(self, mat2, result);
-  return result;
+TORCH_IMPL_FUNC(BmmOut)
+(const Tensor& batch1, const Tensor& batch2, const Tensor& result) {
+  BmmDispatch(batch1, batch2, result);
 }
 
 // Computes matrix multiply + bias while applying scaling to input and output
@@ -780,11 +823,7 @@ Tensor& _BmmDtypeOut(
     const at::ScalarType out_dtype,
     Tensor& out) {
   MmCheck(batch1, batch2);
-
-  Scalar beta(0.0);
-  Scalar alpha(1.0);
-  { BmmCall(batch1, batch2, out, alpha, beta); }
-
+  BmmDispatch(batch1, batch2, out);
   return out;
 }
 

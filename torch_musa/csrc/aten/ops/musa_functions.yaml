@@ -667,6 +667,16 @@
   dispatch:
     PrivateUse1: CumProdOut
 
+- func: bmm
+  dispatch:
+    SparsePrivateUse1: bmm_sparse_cuda
+    NestedTensorPrivateUse1: BmmNested
+
+- func: bmm.out
+  dispatch:
+    PrivateUse1: BmmOut
+    SparsePrivateUse1: bmm_out_sparse_cuda
+    SparseCsrPrivateUse1: bmm_out_sparse_csr_cuda
 
 - func: _log_softmax
 - func: _log_softmax.out
@@ -3201,24 +3211,10 @@
   dispatch:
     PrivateUse1: MvOut
 
-- func: bmm
-  device_check: ExactSame
-  device_guard: True
-  dispatch:
-    PrivateUse1: Bmm
-    SparsePrivateUse1: bmm_sparse_cuda
-    NestedTensorPrivateUse1: BmmNested
-- func: bmm.out
-  device_check: ExactSame
-  device_guard: True
-  structured: false
-  dispatch:
-    PrivateUse1: BmmOut
-    SparsePrivateUse1: bmm_out_sparse_cuda
-    SparseCsrPrivateUse1: bmm_out_sparse_csr_cuda
 - func: bmm.dtype
   dispatch:
     PrivateUse1: _BmmDtype
+
 - func: bmm.dtype_out
   dispatch:
     PrivateUse1: _BmmDtypeOut
