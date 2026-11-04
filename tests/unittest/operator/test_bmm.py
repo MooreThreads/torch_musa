@@ -37,6 +37,14 @@ input_data = [
         "mat2": torch.randn(5, 10, 10).transpose(0, 1),
     },
     {
+        "input": torch.randn(1, 10, 5).expand(4, 10, 5),
+        "mat2": torch.randn(4, 5, 10),
+    },
+    {
+        "input": torch.randn(4, 10, 5),
+        "mat2": torch.randn(1, 5, 10).expand(4, 5, 10),
+    },
+    {
         "input": torch.as_strided(torch.randn(128), (2, 64, 1), (64, 1, 0)),
         "mat2": torch.as_strided(torch.randn(128), (2, 1, 64), (64, 0, 1)),
     },
@@ -54,6 +62,38 @@ def test_bmm(input_data):
     test.check_result()
     test.check_out_ops()
     test.check_grad_fn()
+
+
+@pytest.mark.parametrize(
+    "shape,out_strides",
+    [
+        pytest.param((2, 3, 5), (15, 5, 1), id="contiguous"),
+        pytest.param((2, 3, 5), (15, 1, 3), id="exact_col_major"),
+        pytest.param((2, 3, 5), (23, 7, 1), id="padded_row_major"),
+        pytest.param((2, 3, 5), (18, 1, 3), id="padded_col_major"),
+        pytest.param((2, 1, 5), (5, 1, 1), id="singleton_m"),
+        pytest.param((2, 3, 1), (4, 1, 1), id="singleton_n"),
+    ],
+)
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+def test_bmm_out_strided(shape, out_strides):
+    batch, m, n = shape
+    k = 7
+    input_musa = torch.randn(batch, m, k, device="musa")
+    mat2_musa = torch.randn(batch, k, n, device="musa")
+    input_cpu = input_musa.cpu()
+    mat2_cpu = mat2_musa.cpu()
+
+    out_musa = torch.empty_strided(shape, out_strides, device="musa")
+    out_cpu = torch.empty_strided(shape, out_strides)
+    original_stride = out_musa.stride()
+
+    returned_musa = torch.bmm(input_musa, mat2_musa, out=out_musa)
+    torch.bmm(input_cpu, mat2_cpu, out=out_cpu)
+
+    assert returned_musa is out_musa
+    assert out_musa.stride() == original_stride
+    torch.testing.assert_close(out_musa.cpu(), out_cpu)
 
 
 input_data_complex = [
