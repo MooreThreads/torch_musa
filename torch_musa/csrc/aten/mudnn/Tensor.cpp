@@ -15,7 +15,7 @@ namespace {
 bool IsTensorCoreType(ScalarType dtype) {
   return dtype == at::ScalarType::Half || dtype == at::ScalarType::BFloat16 ||
       dtype == at::ScalarType::QInt8 || dtype == at::ScalarType::QUInt8 ||
-      dtype == at::ScalarType::Float8_e5m2 ||
+      dtype == at::ScalarType::Char || dtype == at::ScalarType::Float8_e5m2 ||
       dtype == at::ScalarType::Float8_e4m3fn;
 }
 

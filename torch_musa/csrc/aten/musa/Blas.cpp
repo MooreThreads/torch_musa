@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include "torch_musa/csrc/aten/musa/MUSABlas.h"
+#include "torch_musa/csrc/aten/ops/Matmul.h"
 #include "torch_musa/csrc/aten/quantized/mudnn/Qlinear.h"
 
 namespace at {
@@ -254,13 +255,16 @@ Tensor& _int_mm_out_musa(
 
   TORCH_CHECK(result.is_contiguous(), "Expected result to be contiguous.");
 
+  if (at::musa::getMUSAArch(self.get_device()) >= 310) {
+    at::musa::MmCall(self, mat2, c10::nullopt, result, 1, 0);
+    return result;
+  }
+
   const int64_t m = result.size(0);
   const int64_t n = result.size(1);
   const int64_t k = self.size(1);
   const int64_t lda_0 = self.strides()[0];
-  const int64_t lda_1 = self.strides()[1];
   const int64_t ldb_0 = mat2.strides()[0];
-  const int64_t ldb_1 = mat2.strides()[1];
   const int64_t ldc = result.strides()[0];
   at::native::int8_gemm(
       m,
