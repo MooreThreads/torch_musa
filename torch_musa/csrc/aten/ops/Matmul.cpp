@@ -26,6 +26,7 @@
 #include "torch_musa/csrc/aten/mudnn/BatchMatMul.h"
 #include "torch_musa/csrc/aten/musa/MUSABlas.h"
 #include "torch_musa/csrc/aten/musa/MUSAContext.h"
+#include "torch_musa/csrc/aten/ops/Matmul.h"
 #include "torch_musa/csrc/aten/ops/TensorFactory.h"
 #include "torch_musa/csrc/aten/utils/Context.h"
 #include "torch_musa/csrc/aten/utils/MudnnUtils.h"
@@ -426,8 +427,8 @@ void MmCall(
     const Tensor& r,
     const std::optional<Tensor>& bias,
     Tensor& out,
-    const at::Scalar& alpha = 1,
-    const at::Scalar beta = 0) {
+    const at::Scalar& alpha,
+    const at::Scalar beta) {
   if C10_UNLIKELY (l.numel() == 0 || r.numel() == 0) {
     if (!bias.has_value()) {
       out.zero_();

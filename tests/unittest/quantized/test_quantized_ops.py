@@ -1069,7 +1069,6 @@ def test_index_put_(input_data, dtype):
     ],
 )
 def test_int_mm(m, k, n):
-
     mat1 = torch.randint(-128, 127, (m, k), dtype=torch.int8)
     mat2 = torch.randint(-128, 127, (k, n), dtype=torch.int8)
 
