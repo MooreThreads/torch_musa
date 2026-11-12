@@ -154,6 +154,7 @@ def __getattr__(name):
 
 from .core.ops import *
 
+from .core import random
 from .core.random import *
 
 torch.random.fork_rng = fork_rng
