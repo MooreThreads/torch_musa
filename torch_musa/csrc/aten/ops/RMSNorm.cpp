@@ -27,18 +27,36 @@ ScalarType InferInvvarDType(ScalarType input_dtype) {
   return invvar_dtype;
 }
 
+std::vector<int64_t> CreateRMSNormInvvarShape(
+    const Tensor& input,
+    IntArrayRef normalized_shape) {
+  auto invvar_shape = input.sizes().vec();
+  const auto outer_ndim = invvar_shape.size() - normalized_shape.size();
+  for (auto dim = outer_ndim; dim < invvar_shape.size(); ++dim) {
+    invvar_shape[dim] = 1;
+  }
+  return invvar_shape;
+}
+
 Tensor CreateRMSNormFwdInvvar(
     const Tensor& input,
     IntArrayRef normalized_shape) {
-  const auto input_shape = input.sizes();
-  const auto invvar_ndim = input_shape.size() - normalized_shape.size();
   const auto invvar_dtype = InferInvvarDType(input.scalar_type());
 
   return at::empty(
-      IntArrayRef(input_shape.data(), invvar_ndim),
+      CreateRMSNormInvvarShape(input, normalized_shape),
       input.options()
           .dtype(invvar_dtype)
           .memory_format(MemoryFormat::Contiguous));
+}
+
+Tensor ViewRMSNormInvvarForMuDNN(
+    const Tensor& invvar,
+    const Tensor& input,
+    IntArrayRef normalized_shape) {
+  const auto input_shape = input.sizes();
+  const auto outer_ndim = input_shape.size() - normalized_shape.size();
+  return invvar.view(IntArrayRef(input_shape.data(), outer_ndim));
 }
 
 std::vector<int> CreateMuDNNNormAxes(
@@ -116,7 +134,9 @@ void FusedRMSNormForwardCall(
   const auto norm_axes = CreateMuDNNNormAxes(contig_input, normalized_shape);
   SetRMSNorm(op, norm_axes.size(), norm_axes.data(), eps);
   auto mudnn_out = CreateMUTensor(contig_output);
-  auto mudnn_invvar = CreateMUTensor(contig_invvar);
+  const auto mudnn_invvar_tensor =
+      ViewRMSNormInvvarForMuDNN(contig_invvar, contig_input, normalized_shape);
+  auto mudnn_invvar = CreateMUTensor(mudnn_invvar_tensor);
   auto mudnn_in = CreateMUTensor(contig_input);
   auto mudnn_gamma = contig_gamma.defined() ? CreateMUTensor(contig_gamma)
                                             : CreateEmptyMUTensor();
@@ -171,7 +191,6 @@ std::tuple<Tensor&, Tensor&> FusedRMSNormForwardOut(
       ? FormatContiguous(weight, MemoryFormat::Contiguous)
       : Tensor();
 
-  const auto input_shape = contig_input.sizes();
   if (!output.defined()) {
     output = at::empty_like(
         contig_input,
@@ -180,10 +199,12 @@ std::tuple<Tensor&, Tensor&> FusedRMSNormForwardOut(
     output = FormatContiguous(output, MemoryFormat::Contiguous);
   }
 
-  const auto invvar_ndim = input_shape.size() - normalized_shape.size();
-  const auto invvar_shape = IntArrayRef(input_shape.data(), invvar_ndim);
+  const auto invvar_shape =
+      CreateRMSNormInvvarShape(contig_input, normalized_shape);
   const auto invvar_dtype = InferInvvarDType(input_dtype);
-  if ((!invvar.defined()) || (invvar.sizes() != invvar_shape)) {
+  if (!invvar.defined()) {
+    invvar = CreateRMSNormFwdInvvar(contig_input, normalized_shape);
+  } else if (invvar.sizes() != invvar_shape) {
     invvar.resize_(invvar_shape);
   }
   const bool need_invvar_proxy = (invvar.scalar_type() != invvar_dtype);
@@ -265,7 +286,9 @@ std::tuple<Tensor, Tensor> FusedRMSNormBackward(
       has_weight ? CreateMUTensor(contig_grad_gamma) : CreateEmptyMUTensor();
   auto mudnn_dy = CreateMUTensor(contig_grad_output);
   auto mudnn_in = CreateMUTensor(contig_input);
-  auto mudnn_rstd = CreateMUTensor(contig_rstd);
+  const auto mudnn_rstd_tensor =
+      ViewRMSNormInvvarForMuDNN(contig_rstd, contig_input, normalized_shape);
+  auto mudnn_rstd = CreateMUTensor(mudnn_rstd_tensor);
   auto mudnn_gamma =
       has_weight ? CreateMUTensor(contig_gamma) : CreateEmptyMUTensor();
   muHandle& h = GetMudnnHandle();

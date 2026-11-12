@@ -895,6 +895,8 @@ class TORCH_API ProcessGroupMCCL : public Backend {
 
   int64_t getCommPtr();
 
+  int64_t getCommStream(const at::Device& device);
+
   void groupStart();
 
   void groupEnd();

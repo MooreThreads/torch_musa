@@ -33,7 +33,7 @@ class TestFakeTensorImpl:
             inp = torch.randn((2, 128, 4096), device=device)
             weight = torch.randn((4096,), device=device)
             grad_out = torch.randn((2, 128, 4096), device=device)
-            invvar = torch.randn((2, 128), device=device)
+            invvar = torch.randn((2, 128, 1), device=device)
 
             grad_input, grad_weight = torch.ops.aten._fused_rms_norm_backward(
                 grad_out, inp, (4096,), invvar, weight, [True, True]

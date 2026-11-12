@@ -6,6 +6,28 @@ from typing import Tuple
 import torch
 
 
+@torch.library.register_fake("aten::_fused_rope_forward")
+def fused_rope_forward(
+    input: torch.Tensor,
+    freq_cis: torch.Tensor,
+    rotary_interleaved: bool,
+    batch_first: bool,
+    multi_latent_attention: bool = False,
+) -> torch.Tensor:
+    return torch.empty_like(input, memory_format=torch.contiguous_format)
+
+
+@torch.library.register_fake("aten::_fused_rope_backward")
+def fused_rope_backward(
+    grad: torch.Tensor,
+    freq_cis: torch.Tensor,
+    rotary_interleaved: bool,
+    batch_first: bool,
+    multi_latent_attention: bool = False,
+) -> torch.Tensor:
+    return torch.empty_like(grad, memory_format=torch.contiguous_format)
+
+
 # pylint: disable-all
 @torch.library.register_fake("aten::_scaled_dot_product_attention_flash_musa")
 def scaled_dot_product_attention_flash_musa(

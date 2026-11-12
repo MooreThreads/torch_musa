@@ -3011,6 +3011,18 @@ void ProcessGroupMCCL::ensureMCCLStream(
   }
 }
 
+int64_t ProcessGroupMCCL::getCommStream(const at::Device& device) {
+  TORCH_CHECK(
+      device.type() == at::DeviceType::PrivateUse1 && device.has_index(),
+      "Expected an indexed MUSA device, got ",
+      device);
+  at::musa::OptionalMUSAGuard guard(device);
+  const auto key = getKeyFromDevice(device);
+  ensureMCCLStream(key, device);
+  std::lock_guard<std::mutex> lock(mcclStreamsMutex_);
+  return reinterpret_cast<int64_t>(mcclStreams_.at(key).stream());
+}
+
 uint64_t ProcessGroupMCCL::getCommSplitCounter() const {
   uint64_t ret = 0;
   for (const auto& i : devMCCLCommMap_) {
