@@ -10,6 +10,7 @@ from .hybrid_checkpoint import (
     get_default_hybrid_checkpoint_offload_ops,
     get_default_hybrid_checkpoint_ops,
 )
+from . import simple_fsdp
 
 
 # NOTE: DO NOT change the import order, otherwise it may cause unexpected runtime errors

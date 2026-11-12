@@ -3,6 +3,7 @@
 #include "c10/util/Exception.h"
 #include "pybind11/pybind11.h"
 #include "torch/csrc/distributed/c10d/Types.hpp"
+#include "torch/csrc/utils/pybind.h"
 #include "torch_musa/csrc/distributed/ProcessGroupMCCL.h"
 
 #include <c10/util/intrusive_ptr.h>
@@ -64,7 +65,6 @@ class IntrusivePtrNoGilDestructor {
 
 namespace py = pybind11;
 PYBIND11_DECLARE_HOLDER_TYPE(T, IntrusivePtrNoGilDestructor<T>, true);
-PYBIND11_DECLARE_HOLDER_TYPE(T, c10::intrusive_ptr<T>, true)
 
 template <typename T>
 using intrusive_ptr_class_ = py::class_<T, c10::intrusive_ptr<T>>;
@@ -213,6 +213,15 @@ void registerProcessGroupMCCL(PyObject* mod) {
                 check the readiness of the communicator before launching any
                 collectives into the communicator.
             )")
+      .def(
+          "_get_comm_stream",
+          &::c10d::ProcessGroupMCCL::getCommStream,
+          py::arg("device"),
+          R"(Return the PG-owned collective stream pointer for a MUSA device.
+
+          Lazily creates the stream without launching a collective. The caller
+          must keep the process group alive and must not destroy the stream.
+          )")
       .def("_group_start", &::c10d::ProcessGroupMCCL::groupStart)
       .def("_group_end", &::c10d::ProcessGroupMCCL::groupEnd)
       .def("_start_time_estimate", &::c10d::ProcessGroupMCCL::startTimeEstimate)
