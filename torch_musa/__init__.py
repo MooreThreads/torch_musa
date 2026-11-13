@@ -162,3 +162,11 @@ else:
     from .core.ao.register_helper import _register_ao_intrinsic_modules
 
     _register_ao_intrinsic_modules()
+
+# Green-context bindings load the driver only when used, so expose the API in
+# both the regular and driverless initialization paths.
+from .core import green_contexts
+from .core.green_contexts import GreenContext
+
+sys.modules[f"{__name__}.green_contexts"] = green_contexts
+sys.modules["torch.musa.green_contexts"] = green_contexts
