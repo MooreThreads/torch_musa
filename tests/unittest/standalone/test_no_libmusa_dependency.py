@@ -12,7 +12,6 @@ import tempfile
 
 import pytest
 
-
 _DRIVER_SONAME = "libmusa.so.1"
 _TORCH_MUSA_LIBS = (
     "libmusa_python.so",
@@ -95,6 +94,8 @@ def test_import_torch_musa_without_visible_devices():
 import json
 import torch
 import torch_musa
+import torch.musa.green_contexts
+from torch.musa.green_contexts import GreenContext, SMPartition
 print(json.dumps({"lazy_initialized": torch_musa.core._lazy_init.is_initialized()}))
 """
     proc = subprocess.run(
