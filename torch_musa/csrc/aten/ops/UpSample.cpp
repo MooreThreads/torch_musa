@@ -214,7 +214,8 @@ Tensor& UpSampleNdBwdOut(
   muHandle& h = GetMudnnHandle();
   ::musa::dnn::Interpolate op;
 
-  bool should_set_align_corners = (mode == INTERPOLATE_MODE::LINEAR);
+  bool should_set_align_corners =
+      (mode == INTERPOLATE_MODE::LINEAR || mode == INTERPOLATE_MODE::BICUBIC);
 
   if constexpr (Nd == 1) {
     // Since pytorch only support channelslast for 4D tensor and
@@ -231,7 +232,7 @@ Tensor& UpSampleNdBwdOut(
 
     ::at::musa::SetInterpolate(
         op,
-        ::musa::dnn::Interpolate::Mode::NEAREST,
+        mode,
         antialias,
         should_set_align_corners ? align_corners : false,
         {width_scale});
@@ -250,7 +251,7 @@ Tensor& UpSampleNdBwdOut(
 
     ::at::musa::SetInterpolate(
         op,
-        ::musa::dnn::Interpolate::Mode::NEAREST,
+        mode,
         antialias,
         should_set_align_corners ? align_corners : false,
         {height_scale, width_scale});
@@ -273,7 +274,7 @@ Tensor& UpSampleNdBwdOut(
 
     ::at::musa::SetInterpolate(
         op,
-        ::musa::dnn::Interpolate::Mode::NEAREST,
+        mode,
         antialias,
         should_set_align_corners ? align_corners : false,
         {depth_scale, height_scale, width_scale});
