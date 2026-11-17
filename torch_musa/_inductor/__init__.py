@@ -10,7 +10,6 @@ config.compile_threads = 1
 
 from .utils import _apply_util_patches
 
-
 __all__ = ["_init_inductor_backend_registration"]
 
 
@@ -38,7 +37,10 @@ def _init_inductor_backend_registration():
     from ._aten_fallback import _make_torch_musa_aten_fallback
     from torch._inductor.codegen.common import register_backend_for_device
     from torch._inductor.codegen.cpp_wrapper_gpu import CppWrapperGpu
-    from .codegen.wrapper import MUSATritonWrapperCodeGen  # avoid circular import
+    from .codegen.wrapper import (  # avoid circular import
+        _apply_wrapper_codegen_patch,
+        MUSATritonWrapperCodeGen,
+    )
     from .codegen.triton import MUSATritonScheduling, _apply_codegen_triton_patch
     from .lowering import _apply_lowering_patch
     from .runtime.triton_heuristics import _apply_triton_heuristics_patches
@@ -64,6 +66,7 @@ def _init_inductor_backend_registration():
 
     # apply patches
     _apply_codegen_triton_patch()
+    _apply_wrapper_codegen_patch()
     _apply_lowering_patch()
     _apply_template_heuristics_patches()
     _apply_triton_heuristics_patches()
