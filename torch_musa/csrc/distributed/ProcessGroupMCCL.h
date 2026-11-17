@@ -195,12 +195,8 @@ static std::vector<std::string> TORCH_MCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK =
      "MCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK"};
 
 struct DumpPipe {
-  DumpPipe(int rank) {
-    std::string fileStem =
-        getCvarString({"TORCH_MCCL_DEBUG_INFO_PIPE_FILE"}, "");
-    // NOTE: This default value (2000) is duplicated in FlightRecorder.hpp.
-    // Keep in sync. See FlightRecorder.hpp for details.
-    if (fileStem.empty() || getCvarInt({"TORCH_FR_BUFFER_SIZE"}, 2000) <= 0) {
+  DumpPipe(int rank, const std::string& fileStem, int traceBufferSize) {
+    if (fileStem.empty() || traceBufferSize <= 0) {
       return;
     }
     TORCH_CHECK(!fileStem.empty(), "TORCH_MCCL_DEBUG_INFO_TEMP_FILE is empty");
@@ -1323,6 +1319,9 @@ class TORCH_API ProcessGroupMCCL : public Backend {
 
   // Size of ring buffer where we store MCCL Traces for debugging.
   int traceBufferSize_;
+
+  // Stores TORCH_MCCL_DEBUG_INFO_PIPE_FILE.
+  std::string debugInfoPipeFile_;
 
   // We gate the cudaEventCache so that we can roll it out gradually.
   std::atomic<bool> musaEventCacheEnabled_{};
