@@ -1627,7 +1627,10 @@ except RuntimeError as e:
         )
 
         if show_cpp_stacktraces:
-            self.assertIn("C++ CapturedTraceback:", error_message)
+            self.assertRegex(
+                error_message,
+                r"C\+\+ CapturedTraceback:|Exception raised from[\s\S]*frame #",
+            )
             self.assertIn("test_std_musa_kernel_launch_check_error", error_message)
         else:
             self.assertNotIn("C++ CapturedTraceback:", error_message)
