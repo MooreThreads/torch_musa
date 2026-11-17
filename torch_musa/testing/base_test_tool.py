@@ -811,18 +811,45 @@ class OpTest:
         )
         self.compare_res(fp32_res, fp16_res)
 
-    def check_result(self, inputs=None, train=False, test_out=False, **kwargs):
+    def check_result(
+        self,
+        inputs=None,
+        train=False,
+        test_out=False,
+        check_deterministic=False,
+        **kwargs,
+    ):
         """Run op and compare computing results.
         Args:
             inputs (dict): Inputs arguments for op.
             train (bool): Whether to test backward.
             test_out (bool): Whether to test op in out-of-place.
+            check_deterministic (bool): Also check bitwise repeatability.
             kwargs: other arguments may be needed.
         """
         # with torch.set_grad_enabled(train):
         cpu_res = self._call_func(inputs, "cpu", train, test_out, refer=True, **kwargs)
-        mtgpu_res = self._call_func(inputs, "musa", train, test_out, **kwargs)
-        self.compare_res(mtgpu_res, cpu_res)
+        musa_res = self._call_func(inputs, "musa", train, test_out, **kwargs)
+        self.compare_res(musa_res, cpu_res)
+        if check_deterministic:
+            for _ in range(10):
+                repeated = self._call_func(inputs, "musa", train, test_out, **kwargs)
+                assert len(repeated) == len(musa_res)
+                for actual, expected in zip(repeated, musa_res):
+                    if isinstance(expected, torch.Tensor):
+                        assert actual.dtype == expected.dtype
+                        assert actual.shape == expected.shape
+                        # Flatten scalars before changing element size. Resolve
+                        # view flags to compare logical values in memory order.
+                        actual = actual.resolve_conj().resolve_neg().contiguous()
+                        expected = expected.resolve_conj().resolve_neg().contiguous()
+                        actual_bytes = actual.reshape(-1).view(torch.uint8)
+                        expected_bytes = expected.reshape(-1).view(torch.uint8)
+                        assert torch.equal(
+                            actual_bytes, expected_bytes
+                        ), "Results are not bitwise deterministic"
+                    else:
+                        assert actual == expected
 
     def get_addr_list_of_args(self, args):
         addr_list = []
@@ -1050,9 +1077,7 @@ class InplaceOpChek:
                 res_input_args_addr.append(musa_input_args[k].data_ptr())
 
         assert origin_addr == res_addr, "The position of tensor should not be changed"
-        assert (
-            origin_input_args_addr == res_input_args_addr
-        ), "The position of tensor \
+        assert origin_input_args_addr == res_input_args_addr, "The position of tensor \
             should not be changed"
 
     def args_to_device(self, args, device):

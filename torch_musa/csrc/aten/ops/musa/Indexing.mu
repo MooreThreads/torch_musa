@@ -744,7 +744,10 @@ void IndexReduceFuncMUSAImpl(
       ") dims");
 
   if constexpr (is_index_add) {
-    if (globalContext().deterministicAlgorithms()) {
+    // Integral and bool accumulation is order independent; keep the native path
+    // so a floating-point alpha does not promote source before index_put_.
+    if (globalContext().deterministicAlgorithms() &&
+        !at::isIntegralType(self.scalar_type(), /*includeBool=*/true)) {
       torch::List<c10::optional<Tensor>> indices;
       indices.reserve(dim + 1);
       for (const auto i : c10::irange(dim)) {

@@ -3,10 +3,22 @@
 import gc
 import os
 
+import pytest
 import torch
 
-
 _EMPTY_CACHE_AFTER_TEST = os.getenv("TORCH_MUSA_EMPTY_CACHE_AFTER_TEST") == "1"
+
+
+@pytest.fixture(params=[False, True], ids=["default", "deterministic"])
+def deterministic(request):
+    """Run an operator test in both modes and restore the caller's settings."""
+    enabled = torch.are_deterministic_algorithms_enabled()
+    warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    try:
+        torch.use_deterministic_algorithms(request.param, warn_only=False)
+        yield request.param
+    finally:
+        torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
 
 
 def _clear_musa_cache():
