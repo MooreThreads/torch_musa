@@ -1811,6 +1811,7 @@ static std::vector<PyMethodDef> methods;
 
 namespace torch::musa {
 void initMusartBindings(PyObject* module);
+void initMttxBindings(PyObject* module);
 } // namespace torch::musa
 
 PyObject* InitMusaModule() {
@@ -1848,6 +1849,7 @@ PyObject* InitMusaModule() {
 #endif
 
   torch::musa::initMusartBindings(module);
+  torch::musa::initMttxBindings(module);
 
   // Register MUSA aoti runner
   torch::inductor::initAOTIMUSARunnerBindings(module);

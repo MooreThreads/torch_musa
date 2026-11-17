@@ -32,6 +32,7 @@ set(MUSA_PYTHON_CSRCS
     ${CMAKE_CURRENT_SOURCE_DIR}/core/StorageSharing.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/StreamUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/musart.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/mttx.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/aten/utils/ContextPython.cpp)
 list(REMOVE_ITEM _CSRCS ${MUSA_PYTHON_CSRCS})
 

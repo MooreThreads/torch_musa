@@ -69,6 +69,34 @@ class EnterMUSADeviceContextManagerLine(EnterDeviceContextManagerLine):
             code.writeline(V.graph.device_ops.set_device(self.device_idx))
 
 
+def _apply_wrapper_codegen_patch():
+    """Bind the generated ``nvtx`` name to MTTX when compiling for MUSA.
+
+    torch 2.13 registers the base ``PythonWrapperCodegen`` for every device and
+    ``PythonWrapperCodegen.create()`` always instantiates that base class, so
+    the ``MUSATritonWrapperCodeGen.write_header`` override above is not used.
+    The generated wrapper therefore keeps ``from torch.cuda import nvtx``
+    emitted by the base class, whose stub raises on a MUSA-only build. Rebind
+    the name after the original header has been written.
+    """
+    if getattr(PythonWrapperCodegen.write_header, "_torch_musa_patched", False):
+        return
+
+    original_write_header = PythonWrapperCodegen.write_header
+
+    def write_header(self):
+        original_write_header(self)
+        if (
+            config.annotate_training
+            and not V.graph.cpp_wrapper
+            and getattr(V.graph, "device_type", None) == "musa"
+        ):
+            self.header.writeline("nvtx = torch.musa.mttx")
+
+    write_header._torch_musa_patched = True
+    PythonWrapperCodegen.write_header = write_header
+
+
 class MUSATritonWrapperCodeGen(PythonWrapperCodegen):
     """
     Generate outer wrapper in Python that calls the kernels.
@@ -120,10 +148,16 @@ class MUSATritonWrapperCodeGen(PythonWrapperCodegen):
             """,
             strip=True,
         )
+        if config.annotate_training:
+            self.header.writeline("nvtx = torch.musa.mttx")
 
     def codegen_device_guard_enter(self, device_idx: int) -> None:
         assert not V.graph.cpp_wrapper, "CppWrapper is not supported yet"
         super().codegen_device_guard_enter(device_idx)
+
+    # `codegen_graph_nvtx_range_push/pop` are inherited unchanged: torch 2.13
+    # never calls them, and the MUSA wrapper relies on `nvtx = torch.musa.mttx`
+    # above plus the `nvtx` calls emitted by the base `PythonWrapperCodegen`.
 
     # def codegen_device_guard_exit(self):
     #     super().codegen_device_guard_exit()

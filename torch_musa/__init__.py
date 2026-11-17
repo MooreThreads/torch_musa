@@ -170,3 +170,14 @@ from .core.green_contexts import GreenContext
 
 sys.modules[f"{__name__}.green_contexts"] = green_contexts
 sys.modules["torch.musa.green_contexts"] = green_contexts
+
+# MTTX calls degrade to no-ops when torch_musa was built against an older MUSA
+# runtime, and the module falls back to a stub when no driver is present, so
+# expose it in both initialization paths. This mirrors `torch.cuda.nvtx` and
+# lets torch.musa-facing code (Dynamo trace rules, Inductor wrappers) reference
+# `torch.musa.mttx` unconditionally.
+from . import mttx
+
+sys.modules[f"{__name__}.mttx"] = mttx
+sys.modules["torch.musa.mttx"] = mttx
+setattr(torch.musa, "mttx", mttx)

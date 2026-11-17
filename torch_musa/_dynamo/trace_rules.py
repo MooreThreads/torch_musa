@@ -16,7 +16,6 @@ from torch._dynamo.variables import (
 )
 from torch._dynamo.trace_rules import torch_name_rule_map
 
-
 _torch_musa_non_c_binding_in_graph_functions = dict.fromkeys(
     [
         "torch.musa.current_stream",
@@ -34,6 +33,12 @@ _torch_musa_non_c_binding_in_graph_functions = dict.fromkeys(
         "torch.musa.is_bf16_supported",
         "torch.musa.is_initialized",
         "torch.musa.is_tf32_supported",
+        "torch.musa.mttx.mark",
+        "torch.musa.mttx.range_end",
+        "torch.musa.mttx.range_pop",
+        "torch.musa.mttx.range_push",
+        "torch.musa.mttx.range_start",
+        "torch.musa.mttx.range",
     ],
     TorchInGraphFunctionVariable,
 )
@@ -45,8 +50,8 @@ torch_name_rule_map[2].update(_torch_musa_non_c_binding_in_graph_functions)
 
 def _load_obj_from_str(fully_qualified_name):
     module, obj_name = fully_qualified_name.rsplit(".", maxsplit=1)
-    if module == "torch.musa":
-        module = "torch_musa"
+    if module == "torch.musa" or module.startswith("torch.musa."):
+        module = "torch_musa" + module[len("torch.musa") :]
     return getattr(importlib.import_module(module), obj_name)
 
 
