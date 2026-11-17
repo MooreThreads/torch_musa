@@ -73,7 +73,7 @@ def test_index_add_coverage(config, dtype):
     torch.float32, torch.half, torch.bfloat16, torch.bool,
     torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64
 ])
-def test_index_add(config, dtype):
+def test_index_add(config, dtype, deterministic):
     """test index_add with supported dtypes"""
     add_dim = config[2]
     input_data = {
@@ -85,6 +85,8 @@ def test_index_add(config, dtype):
         "source": torch.ones(config[1], dtype=dtype),
         "alpha": config[3],
     }
+    if deterministic and dtype == torch.float32:
+        input_data["source"] = torch.randn(config[1], dtype=dtype)
     if dtype == torch.float16:
         abs_diff, rel_diff = (1e-2, 5e-4)
     elif dtype == torch.bfloat16:
@@ -94,7 +96,7 @@ def test_index_add(config, dtype):
 
     comparator = testing.DefaultComparator(abs_diff, rel_diff, equal_nan=True)
     test = testing.OpTest(func=torch.index_add, input_args=input_data, comparators=comparator)
-    test.check_result()
+    test.check_result(check_deterministic=deterministic)
 
 
 # copy from https://github.com/pytorch/pytorch/blob/v2.0.0/test/test_torch.py#L3966

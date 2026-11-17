@@ -1,4 +1,5 @@
 #include <ATen/Config.h>
+#include <ATen/Context.h>
 #include <torch/library.h>
 
 #ifndef AT_PER_OPERATOR_HEADERS
@@ -83,6 +84,12 @@ Tensor& ScatterOp(
 
   Tensor src_ = src.contiguous();
   Tensor index_ = index.contiguous();
+
+  // reuse ATen scatter_reduce_ for deterministic addition.
+  if (mode == Mode::ADD && globalContext().deterministicAlgorithms()) {
+    return out.scatter_reduce_(
+        dim, index_.to(at::kLong), src_, "sum", /*include_self=*/true);
+  }
 
   muHandle& h = GetMudnnHandle();
   ::musa::dnn::Scatter op;

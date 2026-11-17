@@ -1,4 +1,5 @@
 #include <ATen/Config.h>
+#include <ATen/Context.h>
 #include <ATen/MemoryOverlap.h>
 #include <ATen/NativeFunctions.h>
 #include <ATen/core/op_registration/adaption.h>
@@ -267,6 +268,19 @@ Tensor& IndexPut(
     if (index.has_value()) {
       at::assert_no_overlap(self, *index);
     }
+  }
+
+  if (globalContext().deterministicAlgorithms()) {
+    TORCH_CHECK(
+        value_.device() == self.device(),
+        "expected device ",
+        self.device(),
+        " but got device ",
+        value_.device(),
+        " for value tensor");
+    at::native::index_put_with_sort_stub(
+        self.device().type(), self, indices, value_, accumulate, unsafe);
+    return self;
   }
 
   // for device check and broadcast, we use tensor_iterator to warp input

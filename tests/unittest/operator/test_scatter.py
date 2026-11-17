@@ -101,14 +101,16 @@ def test_scatter_value(inputs, dtype):
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("inputs", inputs)
 @pytest.mark.parametrize("dtype", dtypes)
-def test_scatter_add(inputs, dtype):
+def test_scatter_add(inputs, dtype, deterministic):
+    if deterministic and dtype == torch.float32:
+        inputs = {**inputs, "src": torch.randn_like(inputs["src"], dtype=dtype)}
     inputs["input"] = inputs["input"].to(dtype)
     inputs["src"] = inputs["src"].to(dtype)
     test = testing.OpTest(
         func=torch.scatter_add,
         input_args=inputs,
     )
-    test.check_result()
+    test.check_result(check_deterministic=deterministic)
     test.check_out_ops()
     inplace_input = copy.deepcopy(inputs)
     self_tensor = inplace_input["input"]
@@ -137,7 +139,9 @@ def test_scatter_add(inputs, dtype):
 @pytest.mark.parametrize("reduce", ["sum", "prod", "mean", "amax", "amin"])
 @pytest.mark.parametrize("dtype", dtypes_reduce)
 @pytest.mark.parametrize("include_self", [False, True])
-def test_scatter_reduce(config, reduce, dtype, include_self):
+def test_scatter_reduce(config, reduce, dtype, include_self, deterministic):
+    if deterministic and reduce not in ("sum", "mean"):
+        pytest.skip("Only sum and mean use the deterministic indexing path")
     # not implemented for torch.bool
     if dtype == torch.bool:
         return
@@ -161,7 +165,7 @@ def test_scatter_reduce(config, reduce, dtype, include_self):
         input_args=input_args,
         comparators=testing.DefaultComparator(abs_diff=abs_diff, rel_diff=rel_diff),
     )
-    test.check_result()
+    test.check_result(check_deterministic=deterministic)
 
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
