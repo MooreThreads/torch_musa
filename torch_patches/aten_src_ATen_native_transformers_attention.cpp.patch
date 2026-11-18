@@ -11,7 +11,7 @@ index be1c323..04e6da7 100644
  #include <ATen/ops/_scaled_dot_product_attention_math_native.h>
  #include <ATen/ops/_scaled_dot_product_efficient_attention.h>
  #include <ATen/ops/_scaled_dot_product_flash_attention.h>
-@@ -751,6 +753,45 @@ Tensor scaled_dot_product_attention(
+@@ -751,6 +753,47 @@ Tensor scaled_dot_product_attention(
    }
    const auto query_device_type = query_.device().type();
    const auto backend = static_cast<SDPBackend>(choice_int);
@@ -36,7 +36,9 @@ index be1c323..04e6da7 100644
 +        if (query_.is_nested() || key.is_nested() || value.is_nested()) {
 +          break;
 +        }
-+        auto [key_expanded, value_expanded] = pre_process_group_query_attention_input(query_, key, value, true);
++        auto [key_expanded, value_expanded] =
++            pre_process_group_query_attention_input(
++                query_, key, value, enable_gqa);
 +        return std::get<0>(at::_scaled_dot_product_attention_math_musa(
 +            query_,
 +            key_expanded,
@@ -57,7 +59,7 @@ index be1c323..04e6da7 100644
    auto attn_mask = convert_boolean_attn_mask(attn_mask_, query_.dtype());
    switch (backend) {
      case SDPBackend::cudnn_attention: {
-@@ -761,6 +802,7 @@ Tensor scaled_dot_product_attention(
+@@ -761,6 +804,7 @@ Tensor scaled_dot_product_attention(
      }
      case SDPBackend::flash_attention: {
        if(query_device_type == DeviceType::CUDA ||
