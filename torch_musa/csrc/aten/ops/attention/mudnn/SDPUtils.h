@@ -9,6 +9,7 @@
 #include <ATen/native/transformers/attention.h>
 #include <ATen/native/transformers/musa/sdp_utils.h>
 #include <ATen/native/transformers/sdp_utils_cpp.h>
+#include <c10/core/SymBool.h>
 
 #include "torch_musa/csrc/aten/musa/MUSAContext.h"
 
@@ -224,6 +225,50 @@ inline bool check_musa_tensor_shapes(const sdp_params& params, bool is_debug) {
           ", Value dim: ",
           params.value.dim(),
           " instead.");
+    }
+    return false;
+  }
+
+  if (query_dim == 4) {
+    const auto query_batch = params.query.sym_size(0);
+    if (!TORCH_GUARD_OR_FALSE(query_batch.sym_eq(params.key.sym_size(0))) ||
+        !TORCH_GUARD_OR_FALSE(query_batch.sym_eq(params.value.sym_size(0)))) {
+      if (is_debug) {
+        TORCH_WARN(
+            "MUSA Flash SDPA requires matching query, key and value batch sizes.");
+      }
+      return false;
+    }
+  }
+
+  const auto query_heads = params.query.sym_size(-3);
+  const auto key_heads = params.key.sym_size(-3);
+  const auto value_heads = params.value.sym_size(-3);
+  if (!TORCH_GUARD_OR_FALSE(query_heads.sym_ne(0)) ||
+      !TORCH_GUARD_OR_FALSE(key_heads.sym_ne(0)) ||
+      !TORCH_GUARD_OR_FALSE(value_heads.sym_ne(0))) {
+    if (is_debug) {
+      TORCH_WARN("MUSA Flash SDPA requires nonzero head counts.");
+    }
+    return false;
+  }
+  if (params.enable_gqa) {
+    if (!TORCH_GUARD_OR_FALSE(key_heads.sym_eq(value_heads)) ||
+        !TORCH_GUARD_OR_FALSE((query_heads % key_heads).sym_eq(0))) {
+      if (is_debug) {
+        TORCH_WARN(
+            "MUSA Flash SDPA requires matching key and value head counts "
+            "that divide the query head count when enable_gqa is true.");
+      }
+      return false;
+    }
+  } else if (
+      !TORCH_GUARD_OR_FALSE(query_heads.sym_eq(key_heads)) ||
+      !TORCH_GUARD_OR_FALSE(query_heads.sym_eq(value_heads))) {
+    if (is_debug) {
+      TORCH_WARN(
+          "MUSA Flash SDPA requires matching query, key and value head counts "
+          "when enable_gqa is false.");
     }
     return false;
   }

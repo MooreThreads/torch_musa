@@ -1,5 +1,9 @@
 #include <ATen/Context.h>
 #include <ATen/ExpandUtils.h>
+#include <c10/core/ScalarType.h>
+
+#include <algorithm>
+#include <optional>
 
 #ifndef AT_PER_OPERATOR_HEADERS
 #include <ATen/Functions.h>
@@ -121,13 +125,6 @@ bool IsNoBatchMask(MaskType m) noexcept {
       (m == MaskType::BIN_HLS_BCAST) || (m == MaskType::FLT_HLS_BCAST);
 }
 
-bool IsValidGradMask(MaskType m) noexcept {
-  const auto val = static_cast<int64_t>(m);
-  constexpr auto low = static_cast<int64_t>(MaskType::FLT_LS);
-  constexpr auto high = static_cast<int64_t>(MaskType::FLT_NHLS_FULL);
-  return (val >= low) && (val <= high);
-}
-
 Tensor CalMaskGrad(
     const Tensor& contig_grad_mask_full,
     const Tensor& mask,
@@ -225,20 +222,262 @@ void MaybeSetScale(
 #endif
 }
 
-void MathCheckTensorShapes(const Tensor& q, const Tensor& k, const Tensor& v) {
-  const auto q_dim = q.dim();
-  const auto k_dim = k.dim();
-  const auto v_dim = v.dim();
+struct MathSDPAInputs {
+  Tensor query;
+  Tensor key;
+  Tensor value;
+  DimVector attention_batch_shape;
+  DimVector output_batch_shape;
+};
+
+// Return the leading batch dimensions of a [*batch, H, L, E] tensor.
+DimVector GetBatchShape(const Tensor& input) {
   TORCH_CHECK(
-      (q_dim == k_dim) && (q_dim == v_dim) && (q_dim == 3 || q_dim == 4),
-      "SDPA on MUSA requires query, key and value to be 3(no batch) ",
-      "or 4(with batch) dimensional, but got Query dim: ",
-      q_dim,
-      ", Key dim: ",
-      k_dim,
-      ", Value dim: ",
-      v_dim,
-      " instead.");
+      input.dim() >= 3,
+      "SDPA on MUSA requires query, key and value to have at least 3 dimensions, but got ",
+      input.dim(),
+      " dimensions.");
+  if (input.dim() == 3) {
+    return {};
+  }
+  return DimVector(input.sizes().begin(), input.sizes().end() - 3);
+}
+
+void ValidateValueBatchShape(
+    const DimVector& attention_batch_shape,
+    const DimVector& value_batch_shape,
+    const DimVector& output_batch_shape) {
+  DimVector aligned_attention_batch(
+      output_batch_shape.size() - attention_batch_shape.size(), 1);
+  aligned_attention_batch.insert(
+      aligned_attention_batch.end(),
+      attention_batch_shape.begin(),
+      attention_batch_shape.end());
+  TORCH_CHECK(
+      output_batch_shape == aligned_attention_batch,
+      "MUSA SDPA Math does not support batch broadcasting introduced only by value: ",
+      "attention batch shape ",
+      attention_batch_shape,
+      ", value batch shape ",
+      value_batch_shape,
+      ", output batch shape ",
+      output_batch_shape);
+}
+
+// Broadcast batch and head dimensions into a contiguous [N, H, L, E] tensor,
+// where N is the product of the batch dimensions.
+Tensor CanonicalizeMathInput(
+    const Tensor& input,
+    const DimVector& batch_shape,
+    std::optional<int64_t> heads = std::nullopt) {
+  DimVector expanded_shape = batch_shape;
+  expanded_shape.insert(
+      expanded_shape.end(), input.sizes().end() - 3, input.sizes().end());
+  if (heads.has_value()) {
+    expanded_shape[batch_shape.size()] = *heads;
+  }
+  auto expanded = at::expand_size(input, expanded_shape);
+
+  int64_t flattened_batch = 1;
+  for (const auto size : batch_shape) {
+    flattened_batch *= size;
+  }
+  return expanded->contiguous().reshape(
+      {flattened_batch,
+       expanded_shape[batch_shape.size()],
+       input.size(-2),
+       input.size(-1)});
+}
+
+// Validate inputs after GQA expansion and prepare tensors for muDNN Math SDPA.
+MathSDPAInputs PrepareMathInputs(
+    const Tensor& query,
+    const Tensor& key,
+    const Tensor& value) {
+  auto attention_batch_shape =
+      at::infer_size_dimvector(GetBatchShape(query), GetBatchShape(key));
+  auto value_batch_shape = GetBatchShape(value);
+  auto output_batch_shape =
+      at::infer_size_dimvector(attention_batch_shape, value_batch_shape);
+  ValidateValueBatchShape(
+      attention_batch_shape, value_batch_shape, output_batch_shape);
+
+  TORCH_CHECK(
+      query.size(-1) == key.size(-1),
+      "SDPA query and key embedding dimensions must match, but got ",
+      query.size(-1),
+      " and ",
+      key.size(-1));
+
+  const auto query_heads = query.size(-3);
+  const auto key_heads = key.size(-3);
+  const auto value_heads = value.size(-3);
+  const auto attention_heads = std::max(query_heads, key_heads);
+  TORCH_CHECK(
+      (query_heads == 1 || query_heads == attention_heads) &&
+          (key_heads == 1 || key_heads == attention_heads),
+      "SDPA query and key head dimensions must be broadcastable after GQA expansion, but got ",
+      query_heads,
+      " and ",
+      key_heads);
+  TORCH_CHECK(
+      value_heads == 1 || value_heads == attention_heads,
+      "MUSA SDPA Math does not support head broadcasting introduced only by value: ",
+      "attention has ",
+      attention_heads,
+      " heads, value has ",
+      value_heads);
+
+  auto canonical_query =
+      CanonicalizeMathInput(query, attention_batch_shape, attention_heads);
+  auto canonical_key =
+      CanonicalizeMathInput(key, attention_batch_shape, attention_heads);
+  auto canonical_value =
+      CanonicalizeMathInput(value, output_batch_shape, attention_heads);
+  return MathSDPAInputs{
+      std::move(canonical_query),
+      std::move(canonical_key),
+      std::move(canonical_value),
+      std::move(attention_batch_shape),
+      std::move(output_batch_shape)};
+}
+
+// Remove the added batch axis or restore the original batch dimensions.
+Tensor RestoreMathTensor(const Tensor& input, const DimVector& batch_shape) {
+  if (batch_shape.empty()) {
+    return input.view(input.sizes().slice(1));
+  }
+  DimVector output_shape = batch_shape;
+  output_shape.insert(
+      output_shape.end(), input.sizes().begin() + 1, input.sizes().end());
+  return input.view(output_shape);
+}
+
+// Restore batch dimensions and sum broadcast gradients to the input shape.
+Tensor RestoreMathGradient(
+    const Tensor& input,
+    const Tensor& original,
+    const DimVector& batch_shape) {
+  auto expanded = RestoreMathTensor(input, batch_shape);
+  return at::sum_to(std::move(expanded), original.sizes());
+}
+
+struct MathMask {
+  Tensor tensor;
+  MaskType type;
+};
+
+// Prepare the muDNN mask type and layout using the full attention shape.
+MathMask PrepareMathMask(
+    const std::optional<Tensor>& mask,
+    bool is_causal,
+    const DimVector& batch_shape,
+    int64_t heads,
+    int64_t query_length,
+    int64_t key_length,
+    const TensorOptions& options) {
+  if (is_causal) {
+    auto causal_mask =
+        at::ones({query_length, key_length}, options.dtype(at::kBool));
+    causal_mask.tril_();
+    return {causal_mask, MaskType::CAUSAL};
+  }
+  if (!mask.has_value() || !mask->defined()) {
+    return {at::empty({0}, options), MaskType::NONE};
+  }
+
+  const auto& original = *mask;
+  const auto is_binary = original.scalar_type() == ScalarType::Bool;
+  int64_t flattened_batch = 1;
+  for (const auto size : batch_shape) {
+    flattened_batch *= size;
+  }
+
+  if (original.dim() == 2 && original.size(0) == query_length &&
+      original.size(1) == key_length) {
+    return {
+        original.contiguous(), is_binary ? MaskType::BIN_LS : MaskType::FLT_LS};
+  }
+
+  DimVector full_shape = batch_shape;
+  full_shape.push_back(heads);
+  full_shape.push_back(query_length);
+  full_shape.push_back(key_length);
+
+  const bool broadcastable =
+      original.dim() <= static_cast<int64_t>(full_shape.size()) &&
+      at::is_expandable_to(original.sizes(), full_shape);
+  if (!broadcastable && original.dim() == 2 &&
+      original.size(0) == flattened_batch && original.size(1) == key_length) {
+    return {
+        original.contiguous(), is_binary ? MaskType::BIN_NS : MaskType::FLT_NS};
+  }
+  TORCH_CHECK(
+      broadcastable,
+      "MUSA SDPA: attention mask shape ",
+      original.sizes(),
+      " is not broadcastable to ",
+      full_shape);
+
+  DimVector aligned_shape(full_shape.size() - original.dim(), 1);
+  aligned_shape.insert(
+      aligned_shape.end(), original.sizes().begin(), original.sizes().end());
+  const auto aligned = original.reshape(aligned_shape);
+  const bool shared_batch = std::all_of(
+      aligned_shape.begin(), aligned_shape.end() - 3, [](int64_t size) {
+        return size == 1;
+      });
+  if (!shared_batch) {
+    std::copy(batch_shape.begin(), batch_shape.end(), aligned_shape.begin());
+  }
+  aligned_shape[batch_shape.size() + 1] = query_length;
+  aligned_shape.back() = key_length;
+  const auto mask_batch = shared_batch ? 1 : flattened_batch;
+  const auto mask_heads = aligned.size(-3);
+  auto canonical =
+      aligned.expand(aligned_shape)
+          .contiguous()
+          .view({mask_batch, mask_heads, query_length, key_length});
+  if (mask_batch != flattened_batch || mask_heads != heads) {
+    return {
+        canonical,
+        is_binary ? MaskType::BIN_NHLS_BCAST : MaskType::FLT_NHLS_BCAST};
+  }
+  return {
+      canonical, is_binary ? MaskType::BIN_NHLS_FULL : MaskType::FLT_NHLS_FULL};
+}
+
+// Restore batch dimensions and reduce gradients to the original mask shape.
+Tensor CalMathMaskGrad(
+    const Tensor& grad_mask,
+    const Tensor& original,
+    const DimVector& batch_shape) {
+  auto full_grad = RestoreMathTensor(grad_mask, batch_shape);
+  const auto mask_sizes = original.sizes();
+  if (!at::is_expandable_to(mask_sizes, full_grad.sizes())) {
+    return CalMaskGrad(grad_mask, original, MaskType::FLT_NS);
+  }
+
+  const auto mask_dtype = original.scalar_type();
+  if (full_grad.scalar_type() == mask_dtype) {
+    return at::sum_to(std::move(full_grad), mask_sizes);
+  }
+
+  const auto leading_dims = full_grad.dim() - original.dim();
+  DimVector reduce_dims;
+  for (const auto dim : c10::irange(full_grad.dim())) {
+    if (dim < leading_dims ||
+        full_grad.size(dim) != mask_sizes[dim - leading_dims]) {
+      reduce_dims.push_back(dim);
+    }
+  }
+
+  if (!reduce_dims.empty()) {
+    const auto reduce_dtype =
+        c10::promoteTypes(full_grad.scalar_type(), mask_dtype);
+    full_grad = full_grad.sum(reduce_dims, true, reduce_dtype).view(mask_sizes);
+  }
+  return full_grad.to(mask_dtype);
 }
 
 using Proxy = typename c10::MaybeOwned<Tensor>;
@@ -363,14 +602,10 @@ std::tuple<Tensor, Tensor, Tensor> MuDNNMathSDPAFwd(
         std::move(dropout_mask));
   }
 
-  MathCheckTensorShapes(_query, _key, _value);
-  const auto no_batch = (_query.dim() == 3);
-  Proxy batch_q = AffineBatch(_query, no_batch);
-  Proxy batch_k = AffineBatch(_key, no_batch);
-  Proxy batch_v = AffineBatch(_value, no_batch);
-  const auto& query = (*batch_q);
-  const auto& key = (*batch_k);
-  const auto& value = (*batch_v);
+  auto inputs = PrepareMathInputs(_query, _key, _value);
+  const auto& query = inputs.query;
+  const auto& key = inputs.key;
+  const auto& value = inputs.value;
 
   const auto N = query.size(0);
   const auto H_q = query.size(1);
@@ -381,7 +616,6 @@ std::tuple<Tensor, Tensor, Tensor> MuDNNMathSDPAFwd(
 
   const auto E_v = value.size(3);
 
-  auto mask = attn_mask; // remove const
   CheckScale(query, scale);
   const auto query_opt = query.options();
   if (is_causal) {
@@ -391,29 +625,16 @@ std::tuple<Tensor, Tensor, Tensor> MuDNNMathSDPAFwd(
     TORCH_CHECK(
         !query.is_nested() && !key.is_nested(),
         "MUSA SPDA: Nested tensors for query / key are not supported when is_causal=True");
-    mask = at::ones({L, S}, query_opt.dtype(at::kBool));
-    mask->tril_();
   }
-  const auto mask_type = ParseMaskType(mask, is_causal, N, H_q, L, S);
+  const auto mask_info = PrepareMathMask(
+      attn_mask, is_causal, inputs.attention_batch_shape, H_q, L, S, query_opt);
+  const auto mask_type = mask_info.type;
 
-  const auto contig_q = query.contiguous();
-  const auto contig_k = key.contiguous();
-  const auto contig_v = value.contiguous();
+  auto musa_q = CreateMUTensor(query);
+  auto musa_k = CreateMUTensor(key);
+  auto musa_v = CreateMUTensor(value);
 
-  auto musa_q = CreateMUTensor(contig_q);
-  auto musa_k = CreateMUTensor(contig_k);
-  auto musa_v = CreateMUTensor(contig_v);
-
-  auto contig_mask =
-      mask.has_value() ? mask->contiguous() : at::empty({0}, query_opt);
-  if (IsNoBatchMask(mask_type) && no_batch) {
-    contig_mask = contig_mask.unsqueeze(0);
-  }
-  // muDNN requires the mask.dim[2] equals seq_q_len when mask.dim is 4:
-  if (contig_mask.dim() == 4 && contig_mask.size(2) == 1 && L != 1) {
-    contig_mask = contig_mask.expand({-1, -1, L, -1}).contiguous();
-  }
-  auto musa_mask = CreateMUTensor(contig_mask);
+  auto musa_mask = CreateMUTensor(mask_info.tensor);
 
   auto contig_output =
       at::empty({N, H_q, L, E_v}, query_opt, at::MemoryFormat::Contiguous);
@@ -457,10 +678,12 @@ std::tuple<Tensor, Tensor, Tensor> MuDNNMathSDPAFwd(
           at::musa::InternalMemAlloc),
       "Run SDPA Math FWD.");
 
-  if (no_batch) {
-    contig_output.squeeze_(0);
-    contig_attn_weights.squeeze_(0);
-    contig_dropout_mask.squeeze_(0);
+  contig_output = RestoreMathTensor(contig_output, inputs.output_batch_shape);
+  contig_attn_weights =
+      RestoreMathTensor(contig_attn_weights, inputs.attention_batch_shape);
+  if (dropout_p > 0.0) {
+    contig_dropout_mask =
+        RestoreMathTensor(contig_dropout_mask, inputs.attention_batch_shape);
   }
   return std::make_tuple(
       contig_output, contig_attn_weights, contig_dropout_mask);
@@ -493,10 +716,6 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> MuDNNMathSDPABwd(
         is_causal,
         attn_mask,
         scale);
-    if (grad_mask.defined() &&
-        grad_mask.scalar_type() != attn_mask->scalar_type()) {
-      grad_mask = grad_mask.to(attn_mask->scalar_type());
-    }
     return std::make_tuple(
         grad_q.to(origin_dtype),
         grad_k.to(origin_dtype),
@@ -504,64 +723,46 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> MuDNNMathSDPABwd(
         std::move(grad_mask));
   }
 
-  const auto no_batch = (_query.dim() == 3);
-  Proxy batch_q = AffineBatch(_query, no_batch);
-  Proxy batch_k = AffineBatch(_key, no_batch);
-  Proxy batch_v = AffineBatch(_value, no_batch);
-  Proxy batch_go = AffineBatch(_grad_output, no_batch);
-  Proxy batch_o = AffineBatch(_output, no_batch);
-  Proxy batch_aw = AffineBatch(_attn_weights, no_batch);
-  Proxy batch_dm = AffineBatch(_dropout_mask, no_batch);
+  auto inputs = PrepareMathInputs(_query, _key, _value);
+  const auto& query = inputs.query;
+  const auto& key = inputs.key;
+  const auto& value = inputs.value;
+  auto grad_output =
+      CanonicalizeMathInput(_grad_output, inputs.output_batch_shape);
+  auto attn_weights =
+      CanonicalizeMathInput(_attn_weights, inputs.attention_batch_shape);
+  auto dropout_mask = _dropout_mask;
+  if (dropout_mask.dim() > 1) {
+    dropout_mask =
+        CanonicalizeMathInput(_dropout_mask, inputs.attention_batch_shape);
+  }
 
-  const auto& query = (*batch_q);
-  const auto& key = (*batch_k);
-  const auto& value = (*batch_v);
-  const auto& grad_output = (*batch_go);
-  const auto& output = (*batch_o);
-  const auto& attn_weights = (*batch_aw);
-  const auto& dropout_mask = (*batch_dm);
+  auto musa_q = CreateMUTensor(query);
+  auto musa_k = CreateMUTensor(key);
+  auto musa_v = CreateMUTensor(value);
 
-  const auto contig_q = query.contiguous();
-  const auto contig_k = key.contiguous();
-  const auto contig_v = value.contiguous();
-
-  auto musa_q = CreateMUTensor(contig_q);
-  auto musa_k = CreateMUTensor(contig_k);
-  auto musa_v = CreateMUTensor(contig_v);
-
-  auto contig_grad_q = at::empty_like(contig_q, query.options());
+  auto contig_grad_q = at::empty_like(query, query.options());
   auto musa_grad_q = CreateMUTensor(contig_grad_q);
 
-  auto contig_grad_k = at::empty_like(contig_k, key.options());
+  auto contig_grad_k = at::empty_like(key, key.options());
   auto musa_grad_k = CreateMUTensor(contig_grad_k);
 
-  auto contig_grad_v = at::empty_like(contig_v, value.options());
+  auto contig_grad_v = at::empty_like(value, value.options());
   auto musa_grad_v = CreateMUTensor(contig_grad_v);
 
-  const auto contig_grad_out = grad_output.contiguous();
-  auto musa_grad_out = CreateMUTensor(contig_grad_out);
+  auto musa_grad_out = CreateMUTensor(grad_output);
+  auto musa_attn_weights = CreateMUTensor(attn_weights);
 
-  const auto contig_attn_weights = attn_weights.contiguous();
-  auto musa_attn_weights = CreateMUTensor(contig_attn_weights);
-
-  auto contig_grad_attn_weights = at::empty_like(contig_attn_weights);
+  auto contig_grad_attn_weights = at::empty_like(attn_weights);
   auto musa_grad_attn_weights = CreateMUTensor(contig_grad_attn_weights);
 
-  const auto contig_dropout_mask = dropout_mask.contiguous();
-  auto musa_dropout_mask = CreateMUTensor(contig_dropout_mask);
+  auto musa_dropout_mask = CreateMUTensor(dropout_mask);
 
   auto& h = at::GetMudnnHandle();
   ::musa::dnn::ScaledDotProductAttention sdpa;
 
-  const auto N = query.size(0);
   const auto H_q = query.size(1);
-  const auto L = query.size(2);
-
-  const auto S = key.size(2);
-
   const auto E_v = value.size(3);
-
-  const auto mask_type = ParseMaskType(attn_mask, is_causal, N, H_q, L, S);
 
   CHECK_MUDNN_STATUS(
       sdpa.SetComputeMode(
@@ -588,20 +789,18 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> MuDNNMathSDPABwd(
           at::musa::InternalMemAlloc),
       "Run SDPA Math BWD.");
 
-  const bool mask_need_grad =
-      IsValidGradMask(mask_type) && attn_mask->requires_grad();
+  const bool mask_need_grad = attn_mask.has_value() && attn_mask->defined() &&
+      attn_mask->requires_grad();
   auto attn_mask_grad = mask_need_grad
-      ? CalMaskGrad(contig_grad_attn_weights, *attn_mask, mask_type)
+      ? CalMathMaskGrad(
+            contig_grad_attn_weights, *attn_mask, inputs.attention_batch_shape)
       : Tensor();
 
-  if (no_batch) {
-    contig_grad_q.squeeze_(0);
-    contig_grad_k.squeeze_(0);
-    contig_grad_v.squeeze_(0);
-  }
-
   return std::make_tuple(
-      contig_grad_q, contig_grad_k, contig_grad_v, attn_mask_grad);
+      RestoreMathGradient(contig_grad_q, _query, inputs.attention_batch_shape),
+      RestoreMathGradient(contig_grad_k, _key, inputs.attention_batch_shape),
+      RestoreMathGradient(contig_grad_v, _value, inputs.output_batch_shape),
+      attn_mask_grad);
 }
 
 std::tuple<Tensor, Tensor, Tensor, Tensor> MuDNNFlashSDPAFwd(
