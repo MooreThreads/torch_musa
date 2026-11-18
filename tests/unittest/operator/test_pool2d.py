@@ -62,6 +62,96 @@ def test_avgpool2d(
     test.check_result(input_data)
 
 
+@pytest.mark.parametrize(
+    "dtype",
+    [torch.float32, torch.float16, torch.bfloat16],
+    ids=["fp32", "fp16", "bf16"],
+)
+@pytest.mark.parametrize(
+    "shape,channels_last",
+    [
+        pytest.param((3, 7, 9), False, id="chw"),
+        pytest.param((2, 3, 7, 9), False, id="nchw"),
+        pytest.param((2, 3, 7, 9), True, id="channels_last"),
+    ],
+)
+@pytest.mark.parametrize(
+    "count_include_pad", [False, True], ids=["exclude_pad", "include_pad"]
+)
+@pytest.mark.parametrize(
+    "divisor_override", [None, 7], ids=["default_divisor", "override_divisor"]
+)
+class TestAvgPool2dBackward:
+    """Check AvgPool2d gradients through autograd and the out overload."""
+
+    @pytest.fixture
+    def pool_kwargs(self, count_include_pad, divisor_override):
+        return {
+            "kernel_size": (3, 2),
+            "stride": (2, 1),
+            "padding": (1, 0),
+            "ceil_mode": False,
+            "count_include_pad": count_include_pad,
+            "divisor_override": divisor_override,
+        }
+
+    @staticmethod
+    def _prepare_case(dtype, shape, channels_last, pool_kwargs):
+        generator = torch.Generator().manual_seed(162)
+        input_cpu = torch.randn(shape, generator=generator).to(dtype)
+        if channels_last:
+            input_cpu = input_cpu.contiguous(memory_format=torch.channels_last)
+
+        input_musa = input_cpu.to("musa")
+        if channels_last:
+            assert input_musa.is_contiguous(memory_format=torch.channels_last)
+
+        reference_input = input_cpu.float().requires_grad_()
+        expected_output = torch.nn.AvgPool2d(**pool_kwargs)(reference_input)
+        grad_output = torch.randn(expected_output.shape, generator=generator).to(dtype)
+        expected_output.backward(grad_output.float())
+        return (
+            input_musa,
+            grad_output.to(input_musa.device),
+            expected_output.detach().to(dtype),
+            reference_input.grad.to(dtype),
+        )
+
+    @testing.test_on_nonzero_card_if_multiple_musa_device(1)
+    def test_avgpool2d_backward(self, dtype, shape, channels_last, pool_kwargs):
+        input_musa, grad_output, expected_output, expected_grad = self._prepare_case(
+            dtype, shape, channels_last, pool_kwargs
+        )
+        grad_input = torch.ops.aten.avg_pool2d_backward.default(
+            grad_output, input_musa, **pool_kwargs
+        )
+        assert grad_input.stride() == input_musa.stride()
+        torch.testing.assert_close(grad_input.cpu(), expected_grad)
+
+        input_musa.requires_grad_()
+        result = torch.nn.AvgPool2d(**pool_kwargs)(input_musa)
+        result.backward(grad_output)
+
+        assert result.dtype == dtype
+        assert input_musa.grad.dtype == dtype
+        torch.testing.assert_close(result.cpu(), expected_output)
+        torch.testing.assert_close(input_musa.grad.cpu(), expected_grad)
+
+    @testing.test_on_nonzero_card_if_multiple_musa_device(1)
+    def test_avgpool2d_backward_out(self, dtype, shape, channels_last, pool_kwargs):
+        input_musa, grad_output, _, expected_grad = self._prepare_case(
+            dtype, shape, channels_last, pool_kwargs
+        )
+        grad_input = input_musa.new_empty((0,))
+        returned = torch.ops.aten.avg_pool2d_backward.grad_input(
+            grad_output, input_musa, **pool_kwargs, grad_input=grad_input
+        )
+
+        assert returned.data_ptr() == grad_input.data_ptr()
+        assert grad_input.stride() == input_musa.stride()
+        torch.testing.assert_close(grad_input.cpu(), expected_grad)
+
+
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("input_data", input_data)
 @pytest.mark.parametrize("kernel_size", kernel_size)

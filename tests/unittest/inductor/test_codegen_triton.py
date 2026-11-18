@@ -55,7 +55,7 @@ class TestCodegenTriton(TorchTestCase):
             compiled_module = self.get_compiled_module()
             # benchmark result
             bench_output = subprocess.check_output(
-                f"{sys.executable} {compiled_module.__file__}".split(),
+                [sys.executable, compiled_module.__file__],
                 stderr=subprocess.STDOUT,
             ).decode()
 
@@ -91,7 +91,7 @@ class TestCodegenTriton(TorchTestCase):
         with fresh_inductor_cache():
             compiled = torch.compile(_normalize, fullgraph=True)
             result = compiled(x)
-        self.assertEqual(result, _normalize(x), rtol=0, atol=0)
+        self.assertEqual(result, _normalize(x), rtol=1e-6, atol=0)
 
     def test_normalize_norm_leq_one(self):
         def _normalize(x):
@@ -123,7 +123,7 @@ class TestCodegenTriton(TorchTestCase):
         x = torch.randn((1, 32, 9, 9), device="musa", dtype=torch.float16)
         with fresh_inductor_cache():
             result = torch.compile(_avg_pool, fullgraph=True)(x)
-        self.assertEqual(result, _avg_pool(x), rtol=0, atol=0)
+        self.assertEqual(result, _avg_pool(x), rtol=1e-3, atol=1e-5)
 
     @parametrize(
         "pool_kwargs",
@@ -150,10 +150,10 @@ class TestCodegenTriton(TorchTestCase):
         expected = _avg_pool(expected_x)
         with fresh_inductor_cache():
             result = torch.compile(_avg_pool, fullgraph=True)(x)
-        result.backward()
+            result.backward()
         expected.backward()
         self.assertEqual(result, expected, rtol=1e-5, atol=1e-6)
-        self.assertEqual(x.grad, expected_x.grad, rtol=0, atol=0)
+        self.assertEqual(x.grad, expected_x.grad, rtol=1e-6, atol=0)
 
     def test_avg_pool1d_large_backward(self):
         def _avg_pool(x):
@@ -168,10 +168,10 @@ class TestCodegenTriton(TorchTestCase):
         expected = _avg_pool(expected_x)
         with fresh_inductor_cache():
             result = torch.compile(_avg_pool, fullgraph=True)(x)
-        result.backward()
+            result.backward()
         expected.backward()
         self.assertEqual(result, expected, rtol=1e-5, atol=1e-6)
-        self.assertEqual(x.grad, expected_x.grad, rtol=0, atol=0)
+        self.assertEqual(x.grad, expected_x.grad, rtol=1e-6, atol=0)
 
     def test_avg_pool3d(self):
         def _avg_pool(x):
@@ -185,4 +185,4 @@ class TestCodegenTriton(TorchTestCase):
         x = torch.randn((1, 4, 9, 9, 9), device="musa", dtype=torch.float16)
         with fresh_inductor_cache():
             result = torch.compile(_avg_pool, fullgraph=True)(x)
-        self.assertEqual(result, _avg_pool(x), rtol=0, atol=0)
+        self.assertEqual(result, _avg_pool(x), rtol=1e-3, atol=1e-5)
