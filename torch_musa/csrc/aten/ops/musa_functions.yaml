@@ -678,6 +678,11 @@
     SparsePrivateUse1: bmm_out_sparse_cuda
     SparseCsrPrivateUse1: bmm_out_sparse_csr_cuda
 
+- func: avg_pool2d_backward
+- func: avg_pool2d_backward.grad_input
+  dispatch:
+    PrivateUse1: avg_pool2d_backward_out_musa
+
 - func: _log_softmax
 - func: _log_softmax.out
   dispatch:
@@ -3271,14 +3276,6 @@
   structured: false
   dispatch:
     PrivateUse1: AvgPool2dOut
-
-- func: avg_pool2d_backward
-  dispatch:
-    PrivateUse1: AvgPool2dBwd
-- func: avg_pool2d_backward.grad_input
-  structured: false
-  dispatch:
-    PrivateUse1: AvgPool2dOutBwd
 
 - func: max_pool2d_with_indices
   dispatch:

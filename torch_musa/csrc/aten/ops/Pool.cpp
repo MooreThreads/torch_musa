@@ -92,7 +92,7 @@ void PoolCall(
 void PoolCallBwd(
     const Tensor& grad_output,
     const PoolParams& p,
-    Tensor& grad_input,
+    const Tensor& grad_input,
     const Tensor* indices = nullptr) {
   c10::musa::MUSAGuard device_guard(grad_output.device());
   const auto grad_input_memory_format = grad_input.suggest_memory_format();
@@ -536,40 +536,20 @@ Tensor& AvgPool2dOut(
   return output;
 }
 
-Tensor& AvgPool2dOutBwd(
-    const Tensor& grad_output,
-    const Tensor& input,
-    IntArrayRef kernel_size,
-    IntArrayRef stride,
-    IntArrayRef padding,
-    bool ceil_mode,
-    bool count_include_pad,
-    c10::optional<int64_t> divisor_override,
-    Tensor& grad_input) {
+TORCH_IMPL_FUNC(avg_pool2d_backward_out_musa)
+(const Tensor& grad_output,
+ const Tensor& input,
+ IntArrayRef kernel_size,
+ IntArrayRef stride,
+ IntArrayRef padding,
+ bool ceil_mode,
+ bool count_include_pad,
+ c10::optional<int64_t> divisor_override,
+ const Tensor& grad_input) {
+  TORCH_MUSA_CHECK_FLOATING_TYPES(input.scalar_type(), "AvgPool2dBackward");
   TORCH_CHECK(
-      grad_output.device().type() == kMUSA,
-      "Device of grad_output tensor of AvgPool2dBackward must be MUSA, ",
-      "but now is ",
-      grad_output.device());
-  TORCH_CHECK(
-      input.device().type() == kMUSA,
-      "Device of input tensor of AvgPool2dBackward must be MUSA, but now is ",
-      input.device());
-  TORCH_CHECK(
-      grad_input.device().type() == kMUSA,
-      "Device of grad_input tensor of AvgPool2dBackward must be MUSA, "
-      "but now is ",
-      grad_input.device());
-  TORCH_CHECK(
-      grad_output.scalar_type() == at::ScalarType::Float,
-      "Dtype of grad_output tensor of AvgPool2dBackward only support Float32, ",
-      "but now it is ",
-      grad_output.scalar_type());
-  TORCH_CHECK(
-      input.scalar_type() == at::ScalarType::Float,
-      "Dtype of input tensor of AvgPool2dBackward only support Float32, ",
-      "but now it is ",
-      input.scalar_type());
+      grad_output.scalar_type() == input.scalar_type(),
+      "AvgPool2dBackward: input and grad_output must have the same dtype");
 
   PoolParams params;
   AvgPool2dConfigParams(
@@ -580,63 +560,7 @@ Tensor& AvgPool2dOutBwd(
       count_include_pad,
       divisor_override);
 
-  int64_t nbatch = input.ndimension() == 4 ? input.size(-4) : 1;
-  int64_t n_input_plane = input.size(-3);
-  int64_t input_height = input.size(-2);
-  int64_t input_width = input.size(-1);
-  int64_t output_height = at::native::pooling_output_shape<int64_t>(
-      input_height, params.k[0], params.pad[0], params.d[0], 1, ceil_mode);
-  int64_t output_width = at::native::pooling_output_shape<int64_t>(
-      input_width, params.k[1], params.pad[1], params.d[1], 1, ceil_mode);
-  auto memory_format = input.suggest_memory_format();
-  at::native::avg_pool2d_backward_shape_check(
-      input,
-      grad_output,
-      nbatch,
-      params.k[0],
-      params.k[1],
-      params.d[0],
-      params.d[1],
-      params.pad[0],
-      params.pad[1],
-      n_input_plane,
-      input_height,
-      input_width,
-      output_height,
-      output_width,
-      memory_format);
-
-  if (input.ndimension() == 3) {
-    grad_input.resize_({n_input_plane, input_height, input_width});
-  } else {
-    grad_input.resize_({nbatch, n_input_plane, input_height, input_width});
-  }
-  PoolCallBwd(grad_output, params, grad_input, nullptr);
-  return grad_input;
-}
-
-Tensor AvgPool2dBwd(
-    const Tensor& grad_output,
-    const Tensor& input,
-    IntArrayRef kernel_size,
-    IntArrayRef stride,
-    IntArrayRef padding,
-    bool ceil_mode,
-    bool count_include_pad,
-    c10::optional<int64_t> divisor_override) {
-  Tensor grad_input = at::empty(input.sizes(), input.options());
-  auto result = AvgPool2dOutBwd(
-      grad_output,
-      input,
-      kernel_size,
-      stride,
-      padding,
-      ceil_mode,
-      count_include_pad,
-      divisor_override,
-      grad_input);
-  (void)result;
-  return grad_input;
+  PoolCallBwd(grad_output, params, grad_input);
 }
 
 Tensor AdaptiveAvgPool2dBwd(const Tensor& grad_output, const Tensor& input) {

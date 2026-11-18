@@ -61,7 +61,7 @@ void SetPoolingImpl(
     std::initializer_list<int> dilation,
     std::optional<int> divisor) {
   CHECK_MUDNN_STATUS(op.SetMode(mode), "SetMode");
-  if (!kernel.empty()) {
+  if (kernel.size() != 0) {
     CHECK_MUDNN_STATUS(
         op.SetNdInfo(
             std::move(kernel),
