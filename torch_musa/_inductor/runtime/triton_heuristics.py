@@ -1,10 +1,8 @@
-"""MUSA-specific overrides for Inductor's triton autotuning heuristics.
-"""
+"""MUSA-specific overrides for Inductor's triton autotuning heuristics."""
 
 __all__ = ["_apply_triton_heuristics_patches"]
 
 import functools
-
 from torch._inductor.runtime.triton_heuristics import TritonCompileResult
 
 

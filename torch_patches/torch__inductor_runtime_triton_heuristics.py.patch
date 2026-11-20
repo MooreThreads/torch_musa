@@ -1,5 +1,5 @@
 diff --git a/torch/_inductor/runtime/triton_heuristics.py b/torch/_inductor/runtime/triton_heuristics.py
-index 4f55a24..28d2351 100644
+index 4f55a242649..e81d208d316 100644
 --- a/torch/_inductor/runtime/triton_heuristics.py
 +++ b/torch/_inductor/runtime/triton_heuristics.py
 @@ -707,9 +707,13 @@ class CachingAutotuner(KernelInterface):
@@ -38,7 +38,69 @@ index 4f55a24..28d2351 100644
                  self.device_props.type
              )
              asm = launcher.bin.asm.get(asm_type, None)
-@@ -3394,14 +3398,14 @@ def triton_config(
+@@ -3035,6 +3039,51 @@ def hash_configs(configs: list[Config]):
+     return hasher.hexdigest()
+ 
+ 
++def _limit_reduction_num_warps(configs, triton_meta, heuristic_type, custom_kernel):
++    """Limit automatically generated MUSA reduction configs to the device limit."""
++    if custom_kernel or heuristic_type not in (
++        HeuristicType.REDUCTION,
++        HeuristicType.PERSISTENT_REDUCTION,
++        HeuristicType.SPLIT_SCAN,
++    ):
++        return configs
++
++    device = triton_meta.get("device")
++    if getattr(device, "type", None) != "musa":
++        return configs
++
++    warp_size = getattr(device, "warp_size", None)
++    max_threads = getattr(device, "max_threads_per_block", None)
++    if any(
++        not isinstance(value, int) or isinstance(value, bool) or value <= 0
++        for value in (warp_size, max_threads)
++    ):
++        return configs
++
++    max_num_warps = max_threads // warp_size
++    if max_num_warps < 1:
++        raise ValueError(
++            "MUSA max_threads_per_block must accommodate at least one warp: "
++            f"max_threads_per_block={max_threads}, warp_size={warp_size}"
++        )
++
++    # Triton num_warps must be a power of two.
++    max_num_warps = 1 << (max_num_warps.bit_length() - 1)
++    if not any(config.num_warps > max_num_warps for config in configs):
++        return configs
++
++    limited_configs = []
++    for config in configs:
++        if config.num_warps > max_num_warps:
++            original = config
++            config = copy.deepcopy(original)
++            # Config.__setstate__ may restore only base fields in Triton.
++            config.__dict__.update(copy.deepcopy(original.__dict__))
++            config.num_warps = max_num_warps
++        limited_configs.append(config)
++    return limited_configs
++
++
+ def cached_autotune(
+     size_hints: list[int] | None,
+     configs: list[Config],
+@@ -3058,6 +3107,9 @@ def cached_autotune(
+         configs = _enforce_reduction_config_block_minimums(
+             configs, size_hints, inductor_meta
+         )
++    configs = _limit_reduction_num_warps(
++        configs, triton_meta, heuristic_type, custom_kernel
++    )
+     configs = unique_configs(configs)
+     assert len(configs) == 1 or filename
+ 
+@@ -3394,14 +3446,14 @@ def triton_config(
              min_num_warps=1,
              warp_size=warp_size,
          )
@@ -61,7 +123,7 @@ index 4f55a24..28d2351 100644
      xnumel = size_hints["x"]
      ynumel = size_hints.get("y")
      znumel = size_hints.get("z")
-@@ -3955,6 +3959,15 @@ def pointwise(
+@@ -3955,6 +4007,15 @@ def pointwise(
                  ),
                  *hinted_configs,
              ]
@@ -77,7 +139,7 @@ index 4f55a24..28d2351 100644
              # Additional configs appended for ROCm builds
              if torch.version.hip:
                  configs.extend(
-@@ -4339,6 +4352,10 @@ def _reduction_configs(
+@@ -4339,6 +4400,10 @@ def _reduction_configs(
          contiguous_config,
          outer_config,
          tiny_config,
@@ -88,7 +150,7 @@ index 4f55a24..28d2351 100644
          make_config(64, 64),
          make_config(8, 512),
          # halve the XBLOCK/Rn_BLOCK compared to outer_config
-@@ -4368,7 +4385,23 @@ def _reduction_configs(
+@@ -4368,7 +4433,23 @@ def _reduction_configs(
                  if c.kwargs.get("XBLOCK", 0) * max_persistent_rblock <= 4096
              ]
  
