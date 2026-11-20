@@ -53,9 +53,6 @@ except ImportError as err:
             "Please try running Python from a different directory!"
         ) from err
 
-AcceleratorError = torch._C.AcceleratorError
-OutOfMemoryError = torch._C.OutOfMemoryError
-
 
 def __getattr__(name):
     """Forward lookups to the regular initialization module.

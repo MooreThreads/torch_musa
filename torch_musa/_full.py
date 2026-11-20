@@ -10,7 +10,7 @@ import sys
 import warnings
 import os
 import re
-from typing import NewType
+from typing import NewType, Tuple
 import contextlib
 
 from packaging.version import Version
@@ -260,6 +260,8 @@ setattr(
 
 AcceleratorError = torch._C.AcceleratorError
 OutOfMemoryError = torch._C.OutOfMemoryError
+
+default_generators: Tuple[torch._C.Generator] = ()  # type: ignore[assignment]
 
 
 # pylint: disable=missing-function-docstring

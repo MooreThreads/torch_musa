@@ -4,8 +4,7 @@
 # pylint: disable=C0103, W0621, W0602, W0622, C0411, C0412, C0413, W0236, E0202, W0614, W0401, C0415
 import traceback
 import threading
-from typing import Any, Tuple, List
-import torch
+from typing import Any, List
 import torch_musa
 
 from ._utils import _get_musa_device_index
@@ -52,9 +51,6 @@ _lazy_seed_tracker = _LazySeedTracker()
 
 class DeferredMusaCallError(Exception):
     pass
-
-
-default_generators: Tuple[torch._C.Generator] = ()  # type: ignore[assignment]
 
 
 def _lazy_call(callable, **kwargs):

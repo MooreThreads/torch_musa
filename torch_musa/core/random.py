@@ -17,6 +17,7 @@ __all__ = [
     "get_rng_state_all",
     "set_rng_state",
     "set_rng_state_all",
+    "_get_generator",
     "manual_seed",
     "manual_seed_all",
     "seed",
@@ -85,6 +86,14 @@ def align_rng_to_nv_gpu(gpu_name=None):
     mp_count, max_threads = NV_GPU_REGISTRY[name]
     os.environ["TORCH_ARCH_MP_COUNT"] = str(mp_count)
     os.environ["TORCH_ARCH_MAXTHREADS_PER_MP"] = str(max_threads)
+
+
+def _get_generator(device: torch.device) -> torch._C.Generator:
+    """Return the default MUSA generator for the selected device."""
+    idx = device.index
+    if idx is None:
+        idx = current_device()
+    return torch_musa.default_generators[idx]
 
 
 def get_rng_state(device: int | str | torch.device = "musa") -> Tensor:
