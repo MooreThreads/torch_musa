@@ -1,0 +1,39 @@
+diff --git a/torch/_inductor/ir.py b/torch/_inductor/ir.py
+index cd6c3a8..7d751dd 100644
+--- a/torch/_inductor/ir.py
++++ b/torch/_inductor/ir.py
+@@ -6877,6 +6877,8 @@ class ExternKernel(InputsKernel):
+         unflatten_args(new_tensor_args, new_non_tensor_args) reconstructs the
+         original (args, kwargs) tree from replacement lists.
+         """
++        from torch._functorch._aot_autograd.utils import get_default_generator
++
+         binded_args = {"args": args, "kwargs": kwargs}
+ 
+         args_flat, args_spec = pytree.tree_flatten(binded_args)
+@@ -6903,10 +6905,9 @@ class ExternKernel(InputsKernel):
+                 case GeneratorState():
+                     args_flat_is_tensor.append(False)
+                     non_tensor_args.append(arg)
+-                    device_index = arg.device.index
+-                    assert arg.device.type == "cuda" and device_index is not None
++                    assert arg.device.index is not None
+                     real_non_tensor_args.append(
+-                        torch.cuda.default_generators[device_index].clone_state()
++                        get_default_generator(arg.device).clone_state()
+                     )
+ 
+                 case OpaqueObjectState():
+@@ -6970,10 +6971,9 @@ class ExternKernel(InputsKernel):
+             elif isinstance(x, OpaqueMultiOutput):
+                 example_args.append(x.opaque_example_value)
+             elif isinstance(x, torch._inductor.ir.GeneratorState):
+-                device_index = x.device.index
+-                assert x.device.type == "cuda" and device_index is not None
++                assert x.device.index is not None
+                 example_args.append(
+-                    torch.cuda.default_generators[device_index].clone_state()
++                    get_default_generator(x.device).clone_state()
+                 )
+             else:
+                 example_args.append(ir_node_to_tensor(x))

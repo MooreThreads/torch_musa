@@ -1,0 +1,13 @@
+diff --git a/torch/_inductor/codegen/wrapper.py b/torch/_inductor/codegen/wrapper.py
+index 152120c..02c1cfd 100644
+--- a/torch/_inductor/codegen/wrapper.py
++++ b/torch/_inductor/codegen/wrapper.py
+@@ -2758,7 +2758,7 @@ class PythonWrapperCodegen(CodeGen):
+                 elif isinstance(value, ir.GeneratorState):
+                     add_expr_input(
+                         name,
+-                        f"torch.cuda.default_generators[{value.device.index}].graphsafe_get_state()",
++                        f"torch.{value.device.type}.default_generators[{value.device.index}].graphsafe_get_state()",
+                     )
+                 elif isinstance(value, ir.OpaqueObjectState):
+                     output.writeline(f"{name} = None")
