@@ -897,8 +897,10 @@ PyObject* PyMusaMaybeExchangeDevice(PyObject* self, PyObject* arg) {
 }
 
 PyObject* PyMusaSynchronize(PyObject* /* unused */, PyObject* /* unused */) {
-  HANDLE_TH_ERRORS
-  c10::musa::Synchronize();
+  HANDLE_TH_ERRORS {
+    pybind11::gil_scoped_release no_gil;
+    c10::musa::Synchronize();
+  }
   Py_RETURN_NONE;
   END_HANDLE_TH_ERRORS
 }
