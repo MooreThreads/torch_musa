@@ -16,7 +16,7 @@ import math
 import operator
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Literal
@@ -85,6 +85,7 @@ class SimpleFSDPGraphConfig:
     cpu_offload_defer_n_layers: int = 1
     cpu_offload_min_bytes: int = 4096
     cpu_offload_gpu_budget_gb: float = 0.0
+    module_bucket_plans: Sequence[str | Sequence[str]] | None = None
 
     def __post_init__(self) -> None:
         if self.memory_policy not in {"default", "sac_and_offload"}:
@@ -370,10 +371,7 @@ def _finish_pass(gm: fx.GraphModule, pass_name: str, changed: bool) -> fx.GraphM
     return gm
 
 
-def _annotate_reduce_grad_path(
-    gradient: fx.Node,
-    parameter_fqn: str,
-) -> None:
+def _annotate_reduce_grad_path(gradient: fx.Node, parameter_fqn: str) -> None:
     module_fqn = parameter_fqn.rsplit(".", 1)[0]
     pending = [gradient]
     visited: set[fx.Node] = set()
@@ -1668,16 +1666,24 @@ def apply_foundational_passes(
         validate_contract=validate_contract,
     )
     if graph_config.enable_fsdp_bucketing:
-        from .bucketing import apply_bucketing_passes
+        from .bucketing import apply_bucketing_passes, get_default_module_bucket_plans
 
+        plans = graph_config.module_bucket_plans
+        module_bucket_plans = (
+            get_default_module_bucket_plans(state_fqns or ())
+            if plans is None
+            else [
+                bucket if isinstance(bucket, str) else list(bucket) for bucket in plans
+            ]
+        )
         result = apply_bucketing_passes(
             result,
             example_inputs,
+            module_bucket_plans=module_bucket_plans,
             state_fqns=state_fqns,
             strict=strict_bucketing,
         )
         if graph_config.enable_fsdp_dense_region_overlap:
-            from .bucketing import get_default_module_bucket_plans
             from .fsdp_passes import (
                 _layer_id_from_fqn,
                 get_transformer_block_bucket_counts,
@@ -1694,7 +1700,6 @@ def apply_foundational_passes(
                     "Dense-region overlap requires numbered layers or blocks"
                 )
             n_layers = max(layer_ids) + 1
-            module_bucket_plans = get_default_module_bucket_plans(state_fqns or [])
             result = schedule_fsdp_comms_to_dense_regions_pass(
                 result,
                 example_inputs,

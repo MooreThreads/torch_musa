@@ -13,6 +13,8 @@ from torch.fx.traceback import annotate
 from .graph_passes import PARAMETER_GRADIENT_FQNS_META
 from .make_fx_tracer import TracedResult, minimal_fx_tracer, run_traced
 
+_EXECUTION_BACKEND_META = "simple_fsdp_execution_backend"
+
 
 @dataclass(frozen=True)
 class SimpleFSDPTraceConfig:
@@ -149,13 +151,13 @@ class SimpleFSDPForwardBackwardTracer:
         return self.traced_result
 
     def step(self, *args: Any, **kwargs: Any) -> torch.Tensor:
-        """Execute only the compiler-produced FX graph."""
-        if self.traced_result is None or not self.traced_result.gm.meta.get(
-            "simple_fsdp_compiled", False
-        ):
+        """Execute a prepared joint FX graph, not a raw trace."""
+        if self.traced_result is None or self.traced_result.gm.meta.get(
+            _EXECUTION_BACKEND_META
+        ) not in ("aot_eager", "inductor"):
             raise RuntimeError(
                 "SimpleFSDP execution requires compile_simple_fsdp_step(); "
-                "direct eager FX replay is unsupported"
+                "replaying a raw FX trace is unsupported"
             )
 
         outputs = run_traced_forward_backward_step(
