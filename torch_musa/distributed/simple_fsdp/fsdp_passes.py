@@ -59,7 +59,7 @@ _FSDP_BUCKET_META = "fsdp_bucket"
 
 
 def get_fsdp_param_module_order(state_fqns: list[str]) -> dict[str, int]:
-    """Return module order matching FSDP2's first-seen parameter order."""
+    """Return first-seen module order."""
     order: dict[str, int] = {}
     for fqn in state_fqns:
         if "." not in fqn:
@@ -70,7 +70,7 @@ def get_fsdp_param_module_order(state_fqns: list[str]) -> dict[str, int]:
 
 
 class FSDPParamOrderBucketer(ManualOverlapPreservingBucketer):
-    """Pack FSDP buckets in Eager FSDP2 parameter order."""
+    """Pack FSDP buckets in the requested parameter order."""
 
     def __init__(
         self,
@@ -82,13 +82,48 @@ class FSDPParamOrderBucketer(ManualOverlapPreservingBucketer):
         self.fsdp_param_module_order = fsdp_param_module_order or {}
 
     def _param_order_key(self, node: fx.Node) -> tuple[int, int]:
-        module_fqn = node.meta.get("custom", {}).get(_MODULE_FQN)
+        custom = node.meta.get("custom", {})
+        module_fqn = custom.get(_MODULE_FQN)
         param_idx = self.fsdp_param_module_order.get(module_fqn, len(self.node_idx))
         return (param_idx, self.node_idx[node])
+
+    def _hoist_all_gather_inputs(self, coll_nodes: list[fx.Node]) -> None:
+        """Keep the merged AG at the first launch even with rank-local padding."""
+        from .graph_passes import _FSDP_UNSHARD_STRUCTURAL_TARGETS
+
+        positions = {node: index for index, node in enumerate(self.graph.nodes)}
+        first = min(coll_nodes, key=positions.__getitem__)
+        pending = [node.args[0] for node in coll_nodes]
+        preparation: set[fx.Node] = set()
+        while pending:
+            node = pending.pop()
+            if (
+                not isinstance(node, fx.Node)
+                or positions[node] < positions[first]
+                or node in preparation
+            ):
+                continue
+            if (
+                node.op != "call_function"
+                or node.target not in _FSDP_UNSHARD_STRUCTURAL_TARGETS
+                or is_wait_tensor(node)
+                or node.is_impure()
+            ):
+                raise ValueError(
+                    f"Cannot merge FSDP all-gathers at {first.name}: "
+                    f"late input {node.name} ({node.target}) is not movable "
+                    "parameter preparation"
+                )
+            preparation.add(node)
+            pending.extend(node.all_input_nodes)
+        for node in sorted(preparation, key=positions.__getitem__):
+            first.prepend(node)
 
     def _bucket_group(self, coll_nodes: list[fx.Node]) -> None:
         if self.fsdp_param_module_order:
             coll_nodes = sorted(coll_nodes, key=self._param_order_key)
+        if len(coll_nodes) > 1 and is_all_gather(coll_nodes[0]):
+            self._hoist_all_gather_inputs(coll_nodes)
         return super()._bucket_group(coll_nodes)
 
 
@@ -436,8 +471,7 @@ def joint_transformer_block_bucketing_reordering_pass(
             ``preserve_node_ordering`` after the topological sort.
         bucket_mode: bucket mode forwarded to the underlying bucketer;
             defaults to ``"custom_ops"`` via the parent class.
-        fsdp_param_module_order: module order derived from traced parameter
-            FQNs, used to pack FSDP buckets like Eager FSDP2.
+        fsdp_param_module_order: module order used to pack FSDP buckets.
     """
 
     def _stack_fn(node: torch.fx.Node) -> list[tuple[str, type]]:
@@ -557,8 +591,8 @@ def _fsdp_bucket_logical_index(
     """Map bucket provenance to the logical model slot it owns.
 
     ``0..N-1`` are transformer blocks. ``N`` is the post-transformer
-    norm/lm_head bucket. Embedding buckets return ``None`` because the dense
-    scheduler intentionally leaves the bottom edge to the upstream bucketer.
+    norm/lm_head bucket. Embedding and mixed edge buckets return ``None`` so
+    their launches stay with the upstream bucketer.
     """
     layer_ids = {
         layer_id
@@ -577,7 +611,7 @@ def _fsdp_bucket_logical_index(
                 f"FSDP bucket references layer {layer_id}, but n_layers={n_layers}."
             )
         return layer_id
-    if any(_is_top_level_param_fqn(fqn) for fqn in plan_fqns):
+    if plan_fqns and all(_is_top_level_param_fqn(fqn) for fqn in plan_fqns):
         return n_layers
     return None
 

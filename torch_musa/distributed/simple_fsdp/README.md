@@ -131,8 +131,11 @@ than stale aliases that would leave tensor dimensions unbound during codegen.
   `inner_experts`), DTensor mesh axes named `ep`/`edp`, and multiple inner mesh
   axes are rejected before parameter wrapping. Custom model/axis names are not
   used to infer expert-parallel semantics.
-- Execution uses AOT FX tracing followed by the full regional Inductor pipeline.
-  The compiler returns an unboxed GraphModule. Direct standalone compilation,
+- Execution uses joint AOT FX tracing and the foundational FSDP graph passes.
+  `CompileConfig(backend="inductor")` (default) then lowers the rewritten graph
+  through the regional Inductor pipeline; `CompileConfig(backend="aot_eager")`
+  instead replays the rewritten FX graph without Inductor lowering. Both use an
+  unboxed GraphModule. Direct standalone compilation,
   untagged regional-only execution, serializable regional artifacts, and boxed
   replay are not supported by this runtime.
 - `SimpleFSDPGraphConfig.memory_policy` is the sole CPU-offload control:
@@ -188,6 +191,7 @@ not import-time environment switches.
 | `reshard_keep_last_n_layers` | `0` | Keep forward unsharded parameters for the last N recognized numbered layers when resharding is enabled. Parameters, gradients, and optimizer states remain sharded. Activation recomputation is configured separately. Must be a non-negative integer. |
 | `activation_recompute_layers` | `None` | Apply graph activation recomputation to all recognized layers. A non-negative integer selects layer indices smaller than that value. With CPU offload enabled, the last selected layer and all subsequent layers retain saved values on the GPU instead of offloading them. `0` disables layer activation recomputation and activation offload, not parameter resharding. |
 | `enable_fsdp_bucketing` | `True` | Joint collective bucketing and communication prefetch. |
+| `module_bucket_plans` | `None` | Optional explicit bucket scopes. Each entry is one module FQN or a sequence of FQNs sharing a bucket. Overrides name-based inference and is shared by bucketing and overlap scheduling. |
 | `enable_fsdp_dense_region_overlap` | `True` | Schedule communication into legal dense-computation windows. Requires bucketing and recognized layer metadata. |
 | `offload_saved_fsdp_unshard_slices` | `False` | Offload saved unsharded parameter values for backward reload. Requires `memory_policy="sac_and_offload"`, `reshard_after_forward=False`, and graph-owned rematerialization. |
 | `cpu_offload_prefetch_n_layers` | `1` | Backward H2D reload lookahead in layers. `0` disables this scheduling pass; positive values place reload before the target layer's first legal dense node, after its AG boundary when present. |

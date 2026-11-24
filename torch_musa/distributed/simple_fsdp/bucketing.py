@@ -43,16 +43,19 @@ def apply_bucketing_passes(
     graph_module: torch.fx.GraphModule,
     example_inputs=None,
     *,
-    module_bucket_plans: list[list[str] | str] | None = None,
+    module_bucket_plans: Iterable[list[str] | str] | None = None,
     state_fqns: list[str] | None = None,
     strict: bool = False,
 ) -> torch.fx.GraphModule:
     """Apply TorchTitan's joint manual bucketing and prefetch scheduler."""
     if state_fqns is None:
         raise ValueError("state_fqns are required for SimpleFSDP bucketing")
-    if module_bucket_plans is None:
-        module_bucket_plans = get_default_module_bucket_plans(state_fqns)
-    if not module_bucket_plans:
+    plans = (
+        get_default_module_bucket_plans(state_fqns)
+        if module_bucket_plans is None
+        else list(module_bucket_plans)
+    )
+    if not plans:
         if strict:
             raise ValueError("SimpleFSDP requires a non-empty module bucket plan")
         return graph_module
@@ -65,7 +68,7 @@ def apply_bucketing_passes(
     return joint_transformer_block_bucketing_reordering_pass(
         graph_module,
         example_inputs,
-        module_bucket_plans=module_bucket_plans,
+        module_bucket_plans=list(plans),
         fsdp_param_module_order=get_fsdp_param_module_order(state_fqns),
     )
 

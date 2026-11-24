@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import os
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from torch import nn
@@ -20,6 +20,7 @@ from torch import nn
 from .graph_passes import SimpleFSDPGraphConfig, apply_foundational_passes
 from .inductor_passes import full_inductor_compilation_pass
 from .step_trace import (
+    _EXECUTION_BACKEND_META,
     SimpleFSDPForwardBackwardTracer,
     SimpleFSDPTraceConfig,
 )
@@ -44,13 +45,22 @@ def _dump_graph_if_requested(graph_module, stage: str, dump_dir=None) -> None:
 class CompileConfig:
     """Compiler inputs shared by model integrations.
 
-    cache_dir is process-wide, like TORCHINDUCTOR_CACHE_DIR. dynamic_dims maps
-    step function argument names to tensor dimensions; optional None inputs
-    are left unchanged. Shapes must remain valid for the captured graph.
+    backend selects Inductor lowering or eager replay of the rewritten joint
+    FX graph. cache_dir is process-wide, like TORCHINDUCTOR_CACHE_DIR.
+    dynamic_dims maps step function argument names to tensor dimensions;
+    optional None inputs are left unchanged. Shapes must remain valid for
+    the captured graph.
     """
 
     cache_dir: Path | None = None
     dynamic_dims: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    backend: Literal["inductor", "aot_eager"] = "inductor"
+
+    def __post_init__(self) -> None:
+        if self.backend not in ("inductor", "aot_eager"):
+            raise ValueError(
+                f"Invalid SimpleFSDP backend {self.backend!r}; expected inductor or aot_eager"
+            )
 
 
 @dataclass(frozen=True)
@@ -117,8 +127,10 @@ class CompiledSimpleFSDPStep:
         loss = self.tracer.step(*args, **kwargs)
         self._execution_count += 1
         if self._execution_count == 1:
+            backend = self.tracer.traced_result.gm.meta[_EXECUTION_BACKEND_META]
             print(
-                "[SimpleFSDP][Graph] execution_confirmed compiler=inductor", flush=True
+                f"[SimpleFSDP][Graph] execution_confirmed compiler={backend}",
+                flush=True,
             )
         return loss.to_local() if hasattr(loss, "to_local") else loss
 
@@ -185,8 +197,10 @@ def compile_simple_fsdp_step(
 ) -> CompiledSimpleFSDPStep:
     """Build a joint step; omit example inputs to compile on first execution.
 
-    Explicit example_args (including ()) retain eager compilation. Existing
-    graph_config, trace_config and inductor_configs keep their semantics.
+    Explicit example_args (including ()) prepare the graph immediately.
+    CompileConfig(backend="aot_eager") replays the rewritten graph with native
+    operators instead of lowering it through Inductor. Both backends trace
+    the joint step and run the foundational FSDP rewrites.
     No example call executes a training step or updates parameter gradients.
     """
     config = graph_config or SimpleFSDPGraphConfig()
@@ -255,8 +269,7 @@ def compile_simple_fsdp_step(
             )
             traced = tracer.trace(*bound.args, **bound.kwargs)
             print(
-                "[SimpleFSDP][Graph] compile: foundational passes then "
-                "full_inductor_compilation_pass",
+                "[SimpleFSDP][Graph] preparing joint FX graph: foundational passes",
                 flush=True,
             )
             _dump_graph_if_requested(traced.gm, "traced", graph_dir)
@@ -271,17 +284,23 @@ def compile_simple_fsdp_step(
 
             log_fsdp_bucket_lifetimes(traced.gm)
             _dump_graph_if_requested(traced.gm, "after_foundational_passes", graph_dir)
-            print(
-                "[SimpleFSDP][Graph] compile: starting full_inductor_compilation_pass",
-                flush=True,
-            )
-            traced.gm = full_inductor_compilation_pass(
-                traced.gm,
-                traced.example_inputs,
-                inductor_configs=compiler_configs,
-            )
-            _dump_graph_if_requested(traced.gm, "after_inductor_pass", graph_dir)
-            traced.gm.meta["simple_fsdp_compiled"] = True
+            if compile_config.backend == "aot_eager":
+                print(
+                    "[SimpleFSDP][Graph] aot_eager backend: skipping Inductor/Triton lowering",
+                    flush=True,
+                )
+            else:
+                print(
+                    "[SimpleFSDP][Graph] compile: starting full_inductor_compilation_pass",
+                    flush=True,
+                )
+                traced.gm = full_inductor_compilation_pass(
+                    traced.gm,
+                    traced.example_inputs,
+                    inductor_configs=compiler_configs,
+                )
+                _dump_graph_if_requested(traced.gm, "after_inductor_pass", graph_dir)
+            traced.gm.meta[_EXECUTION_BACKEND_META] = compile_config.backend
             return tracer
 
     step = CompiledSimpleFSDPStep(
