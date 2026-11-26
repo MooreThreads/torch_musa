@@ -15,6 +15,19 @@ import contextlib
 
 from packaging.version import Version
 
+# Map CUDA settings before backend initialization can cache the visible devices.
+if os.getenv("TORCH_MUSA_CUDA_COMPAT") == "1":
+    _musa_visible = os.environ.get("MUSA_VISIBLE_DEVICES")
+    _cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if _musa_visible is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = _musa_visible
+    elif _cuda_visible is not None:
+        os.environ["MUSA_VISIBLE_DEVICES"] = _cuda_visible
+    if "CUDA_LAUNCH_BLOCKING" in os.environ:
+        os.environ.setdefault(
+            "MUSA_LAUNCH_BLOCKING", os.environ["CUDA_LAUNCH_BLOCKING"]
+        )
+
 try:
     from .version import __version__
 except ImportError:
@@ -327,3 +340,8 @@ def use_unified_allocator():
     finally:
         torch_musa._MUSAC._musa_reset_unified_cpu_allocator()
         os.environ["CPU_UNIFIED_FLAG"] = "False"
+
+
+# Apply CUDA patches only after the MUSA APIs are ready.
+if os.getenv("TORCH_MUSA_CUDA_COMPAT") == "1":
+    from . import cuda_compat

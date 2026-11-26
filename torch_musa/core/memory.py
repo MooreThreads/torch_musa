@@ -83,6 +83,11 @@ def caching_allocator_alloc(size, device: Union[Device, int] = None, stream=None
         See :ref:`musa-memory-management` for more details about GPU memory
         management.
     """
+    if size < 0:
+        raise ValueError(
+            f"Invalid memory size: {size}. "
+            "caching_allocator_alloc requires a non-negative size."
+        )
     if device is None:
         device = torch_musa.current_device()
     device = _get_musa_device_index(device)
