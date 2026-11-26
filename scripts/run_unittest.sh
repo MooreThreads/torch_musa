@@ -11,6 +11,7 @@ pytest --last-failed --junitxml=${TEST_REPORT_DIR}/${GPU_TYPE}-optim-test-failed
 pytest --last-failed --junitxml=${TEST_REPORT_DIR}/${GPU_TYPE}-miscs-test-failed-results.xml -v tests/unittest/miscs
 pytest --last-failed --junitxml=${TEST_REPORT_DIR}/${GPU_TYPE}-sparse-test-failed-results.xml -v tests/unittest/sparse
 pytest --last-failed --junitxml=${TEST_REPORT_DIR}/${GPU_TYPE}-amp-test-failed-results.xml -v tests/unittest/amp
+pytest --last-failed --junitxml=${TEST_REPORT_DIR}/${GPU_TYPE}-cuda_compat-test-failed-results.xml -v tests/unittest/cuda_compat
 # Run compile test files in separate processes to avoid graph/allocator state leakage.
 for test_file in tests/unittest/compile/test_*.py; do
   test_name=$(basename "${test_file}" .py)
