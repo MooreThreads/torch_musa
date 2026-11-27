@@ -569,5 +569,4 @@ void conv_binary_kernel(
       unary_attr);
 };
 
-REGISTER_MUSA_DISPATCH(conv_binary_stub, &conv_binary_kernel);
 } // namespace at::native

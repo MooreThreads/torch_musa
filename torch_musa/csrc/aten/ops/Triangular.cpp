@@ -16,15 +16,6 @@
 using at::native::TriangularMode;
 
 namespace at {
-namespace native {
-
-DEFINE_DISPATCH(triu_stub);
-REGISTER_NO_CPU_DISPATCH(triu_stub);
-DEFINE_DISPATCH(tril_stub);
-REGISTER_NO_CPU_DISPATCH(tril_stub);
-
-} // namespace native
-
 namespace musa {
 
 void TriCallOut(
@@ -46,9 +37,9 @@ void TriCallOut(
   // NOTE: since this kernel doesn't support non-contiguous tensors,
   // we have to make sure output and input are both contiguous tensors
   if (mode == TriangularMode::TRIU) {
-    at::native::triu_stub(kMUSA, out, input, diag);
+    at::native::TriuRun(out, input, diag);
   } else {
-    at::native::tril_stub(kMUSA, out, input, diag);
+    at::native::TrilRun(out, input, diag);
   }
 }
 

@@ -261,8 +261,5 @@ void TrilRun(Tensor& o, const Tensor& i, const int64_t diag) {
   C10_MUSA_KERNEL_LAUNCH_CHECK();
 }
 
-REGISTER_MUSA_DISPATCH(triu_stub, &TriuRun);
-REGISTER_MUSA_DISPATCH(tril_stub, &TrilRun);
-
 } // namespace native
 } // namespace at

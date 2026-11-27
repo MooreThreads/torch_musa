@@ -2,52 +2,50 @@
 #define Q_CONV
 
 #include <ATen/core/Tensor.h>
-#include <ATen/native/DispatchStub.h>
+#include <string_view>
 
 namespace at {
 namespace native {
-using conv_kernel_fn = void (*)(
-    at::Tensor,
-    double,
-    int64_t,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor&,
-    IntArrayRef,
-    IntArrayRef,
-    IntArrayRef,
-    int64_t,
-    double,
-    int64_t,
-    c10::ScalarType,
-    const std::string_view&);
-DECLARE_DISPATCH(conv_kernel_fn, conv_stub);
+void conv_kernel(
+    at::Tensor input,
+    double input_scale,
+    int64_t input_zp,
+    at::Tensor weight,
+    at::Tensor weight_scales,
+    at::Tensor weight_zps,
+    at::Tensor bias,
+    at::Tensor& output,
+    IntArrayRef stride,
+    IntArrayRef padding,
+    IntArrayRef dilation,
+    int64_t groups,
+    double output_scale,
+    int64_t output_zero_point,
+    c10::ScalarType output_dtype,
+    const std::string_view& attr);
 
-using conv_binary_kernel_fn = void (*)(
-    at::Tensor,
-    double,
-    int64_t,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor&,
-    IntArrayRef,
-    IntArrayRef,
-    IntArrayRef,
-    int64_t,
-    double,
-    int64_t,
-    c10::ScalarType,
-    const std::string_view&,
-    double,
-    int64_t,
-    double,
-    const std::string_view&);
-DECLARE_DISPATCH(conv_binary_kernel_fn, conv_binary_stub);
+void conv_binary_kernel(
+    at::Tensor input,
+    double input_scale,
+    int64_t input_zp,
+    at::Tensor weight,
+    at::Tensor weight_scales,
+    at::Tensor weight_zps,
+    at::Tensor accum,
+    at::Tensor bias,
+    at::Tensor& output,
+    IntArrayRef stride,
+    IntArrayRef padding,
+    IntArrayRef dilation,
+    int64_t groups,
+    double output_scale,
+    int64_t output_zero_point,
+    c10::ScalarType output_dtype,
+    const std::string_view& attr,
+    double accum_scale,
+    int64_t accum_zero_point,
+    double alpha_value,
+    const std::string_view& unary_attr);
 } // namespace native
 } // namespace at
 #endif

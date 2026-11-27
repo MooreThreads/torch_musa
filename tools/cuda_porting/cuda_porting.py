@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import json
 import ahocorasick
@@ -192,6 +193,45 @@ def patch_memory_access(dst_file: str) -> None:
         f.write(content)
 
 
+def patch_remove_copied_dispatch_definitions(dst_file: str) -> None:
+    r"""Remove DispatchStub definitions already provided by torch_cpu.dll."""
+    if os.name != "nt" or not dst_file.endswith(".cpp"):
+        return
+
+    with open(dst_file, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    updated = re.sub(r"(?m)^DEFINE_DISPATCH\([^)]*\);\r?\n", "", content)
+    if updated == content:
+        return
+
+    with open(dst_file, "w", encoding="utf-8", newline="\n") as f:
+        f.write(updated)
+
+
+def patch_index_kernel_dispatch(dst_file: str) -> None:
+    r"""Remove generic dispatch registrations from the ported IndexKernel."""
+    normalized = abspath(dst_file).replace("\\", "/")
+    if not normalized.endswith("/aten/src/ATen/native/musa/IndexKernel.mu"):
+        return
+
+    with open(dst_file, "r", encoding="utf-8") as dst_source:
+        content = dst_source.read()
+
+    updated = re.sub(
+        r"^[ \t]*REGISTER_DISPATCH\s*\(\s*[A-Za-z_]\w*\s*,"
+        r"\s*&\s*[\w:]+\s*\)[ \t]*;?[ \t]*(?://[^\n]*)?(?:\n|$)",
+        "",
+        content,
+        flags=re.MULTILINE,
+    )
+    if re.search(r"(?m)^[ \t]*REGISTER_DISPATCH\b", updated):
+        raise RuntimeError(f"Unsupported REGISTER_DISPATCH syntax in {dst_file}")
+
+    with open(dst_file, "w", encoding="utf-8", newline="\n") as dst_source:
+        dst_source.write(updated)
+
+
 def patch_softmax_double_bridge(dst_file: str) -> None:
     r"""Copy FP64 softmax helpers beside the generated SoftMax translation unit."""
     normalized = abspath(dst_file).replace("\\", "/")
@@ -335,17 +375,6 @@ def port_cuda(
         r"NO_CUDNN_DESTROY_HANDLE": "NO_MUDNN_DESTROY_HANDLE",
     }
 
-    # unregister CUDA kernel bindings that managed by stub mechiasm,
-    # this is necessary when we implement kernels on our own rather than porting, and
-    # bind the kernel into the same stub with CPU/CUDA. otherwise, we can't guarantee
-    # the stub is binded to the correct kernel(the initialization order of static variables
-    # can not be guaranteed).
-    unregister_cuda_dispatch_stub_map = {
-        r"REGISTER_DISPATCH\(index_stub, &index_kernel\);": "",
-        r"REGISTER_DISPATCH\(index_put_stub, &index_put_kernel\);": "",
-    }
-    extra_replace_map.update(unregister_cuda_dispatch_stub_map)
-
     # Not all files' content should be replaced.
     # This only works on file level, substitution is consistent within the file
     excluded_files_mapping = {
@@ -410,8 +439,10 @@ def port_cuda(
                     excluded_files_mapping,
                 )
                 patch_memory_access(dst_file)
-                patch_softmax_double_bridge(dst_file)
+                patch_remove_copied_dispatch_definitions(dst_file)
                 patch_empty_tensor_dispatch_key(dst_file)
+                patch_index_kernel_dispatch(dst_file)
+                patch_softmax_double_bridge(dst_file)
 
     # 2. Copy several special files about macros files
     special_copy_files = {

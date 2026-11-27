@@ -40,9 +40,6 @@
 namespace at {
 namespace native {
 
-DEFINE_DISPATCH(indexselect_stub);
-REGISTER_NO_CPU_DISPATCH(indexselect_stub);
-
 static bool all_strides_match(TensorList tensors) {
   TORCH_CHECK(!tensors.empty());
   auto strides = tensors[0].strides();
@@ -217,8 +214,7 @@ Tensor& IndexSelectOut(
   Tensor contiguous_self = self.contiguous();
   Tensor contiguous_other = index.contiguous();
 
-  at::native::indexselect_stub(
-      kMUSA, dim, out, contiguous_other, contiguous_self);
+  at::native::IndexSelectRun(dim, out, contiguous_other, contiguous_self);
   return out;
 }
 

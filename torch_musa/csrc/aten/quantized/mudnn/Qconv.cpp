@@ -19,14 +19,6 @@
 #include "torch_musa/csrc/aten/utils/Utils.h"
 
 namespace at {
-namespace native {
-DEFINE_DISPATCH(conv_stub);
-REGISTER_NO_CPU_DISPATCH(conv_stub);
-
-DEFINE_DISPATCH(conv_binary_stub);
-REGISTER_NO_CPU_DISPATCH(conv_binary_stub);
-} // namespace native
-
 namespace musa {
 static at::Tensor run_pointwise(
     at::Tensor act,
@@ -120,8 +112,7 @@ static at::Tensor run_pointwise(
     std::vector<int64_t> dst_dims = {batch_size, out_c, out_h, out_w};
     at::Tensor output = at::empty(dst_dims, act.options().dtype(dst_dtype));
 
-    at::native::conv_stub(
-        at::kMUSA,
+    at::native::conv_kernel(
         act,
         act_scale,
         act_zero_point,
@@ -254,8 +245,7 @@ static at::Tensor run_pointwise_binary(
     auto dst_dtype = output_dtype.value_or(act.scalar_type());
     at::Tensor output = at::empty(dst_dims, act.options().dtype(dst_dtype));
 
-    at::native::conv_binary_stub(
-        at::kMUSA,
+    at::native::conv_binary_kernel(
         act,
         act_scale,
         act_zero_point,

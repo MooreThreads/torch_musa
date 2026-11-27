@@ -240,7 +240,5 @@ void BucketizeRun(
   C10_MUSA_KERNEL_LAUNCH_CHECK();
 }
 
-REGISTER_MUSA_DISPATCH(bucketize_stub, &BucketizeRun);
-
 } // namespace native
 } // namespace at

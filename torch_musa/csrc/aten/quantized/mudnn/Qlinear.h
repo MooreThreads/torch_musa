@@ -2,39 +2,37 @@
 #define Q_H
 
 #include <ATen/core/Tensor.h>
-#include <ATen/native/DispatchStub.h>
+#include <string_view>
 
 namespace at {
 namespace native {
-using matmul_kernel_fn = void (*)(
-    int,
-    int,
-    int,
-    at::Tensor,
-    double,
-    int64_t,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor,
-    at::Tensor&,
-    double,
-    int64_t,
-    c10::ScalarType,
-    const std::string_view&);
-DECLARE_DISPATCH(matmul_kernel_fn, matmul_stub);
+void matmul_kernel(
+    int M,
+    int N,
+    int K,
+    at::Tensor mat1,
+    double input_scale,
+    int64_t input_zero_point,
+    at::Tensor mat2,
+    at::Tensor weight_scales,
+    at::Tensor weight_zero_points,
+    at::Tensor bias,
+    at::Tensor& result,
+    double output_scale,
+    int64_t output_zero_point,
+    c10::ScalarType output_dtype,
+    const std::string_view& unary_post_op);
 
-using intmatmul_kernel_fn = void (*)(
-    int64_t,
-    int64_t,
-    int64_t,
-    const int8_t*,
-    int64_t,
-    const int8_t*,
-    int64_t,
-    int32_t*,
-    int64_t);
-DECLARE_DISPATCH(intmatmul_kernel_fn, intmatmul_stub);
+void int8_gemm(
+    int64_t m,
+    int64_t n,
+    int64_t k,
+    const int8_t* mat1_ptr,
+    int64_t mat1_ld,
+    const int8_t* mat2_ptr,
+    int64_t mat2_ld,
+    int32_t* result_ptr,
+    int64_t result_ld);
 } // namespace native
 } // namespace at
 #endif
