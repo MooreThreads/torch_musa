@@ -10,13 +10,6 @@
 #include "torch_musa/csrc/core/MUSAGuard.h"
 
 namespace at {
-namespace native {
-
-DEFINE_DISPATCH(bucketize_stub);
-REGISTER_NO_CPU_DISPATCH(bucketize_stub);
-
-} // namespace native
-
 namespace musa {
 
 Tensor Bucketize(
@@ -53,8 +46,7 @@ Tensor Bucketize(
       self.options().dtype(out_dtype).memory_format(
           at::MemoryFormat::Contiguous));
 
-  at::native::bucketize_stub(
-      kMUSA, out, self_contiguous, boundaries_contiguous, right);
+  at::native::BucketizeRun(out, self_contiguous, boundaries_contiguous, right);
 
   return out;
 }
@@ -97,8 +89,8 @@ Tensor& BucketizeOut(
   Tensor self_contiguous = self.contiguous();
   Tensor boundaries_contiguous = boundaries.contiguous();
 
-  at::native::bucketize_stub(
-      kMUSA, result, self_contiguous, boundaries_contiguous, right);
+  at::native::BucketizeRun(
+      result, self_contiguous, boundaries_contiguous, right);
 
   return result;
 }

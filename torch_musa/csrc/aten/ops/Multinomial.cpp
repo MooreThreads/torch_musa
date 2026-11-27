@@ -36,11 +36,6 @@
 
 namespace at {
 
-namespace native {
-
-DEFINE_DISPATCH(multinomial_with_replacement_stub);
-} // namespace native
-
 namespace musa {
 
 /* The largest consecutive integer representable in float32 (2^24) */

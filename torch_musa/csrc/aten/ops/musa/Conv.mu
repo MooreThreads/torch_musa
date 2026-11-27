@@ -503,5 +503,4 @@ void conv_kernel(
       attr);
 }
 
-REGISTER_MUSA_DISPATCH(conv_stub, &conv_kernel);
 } // namespace at::native

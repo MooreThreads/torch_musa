@@ -81,8 +81,6 @@ file(
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/nested/musa/NestedTensorTransformerFunctions.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/nested/musa/NestedTensorTransformerUtils.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/quantized/TensorAdvancedIndexing.cpp
-  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/quantized/FakeQuantPerChannelAffine.cpp
-  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/quantized/FakeQuantPerTensorAffine.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/sparse/musa/cuSPARSELtOps.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/sparse/musa/SparseMUSABlas.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/sparse/musa/SparseBlas.cpp

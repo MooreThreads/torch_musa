@@ -10,11 +10,6 @@
 #include "torch_musa/csrc/aten/quantized/mudnn/Qlinear.h"
 
 namespace at {
-namespace native {
-DEFINE_DISPATCH(intmatmul_stub);
-REGISTER_NO_CPU_DISPATCH(intmatmul_stub);
-} // namespace native
-
 namespace musa {
 namespace {
 
@@ -267,8 +262,7 @@ Tensor& _int_mm_out_musa(
   const int64_t ldb_0 = mat2.strides()[0];
   const int64_t ldb_1 = mat2.strides()[1];
   const int64_t ldc = result.strides()[0];
-  at::native::intmatmul_stub(
-      kMUSA,
+  at::native::int8_gemm(
       m,
       n,
       k,

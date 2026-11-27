@@ -19,10 +19,6 @@
 // Numerics are the same as conv (see aten/src/ATen/native/quantized/Conv.cpp):
 
 namespace at {
-namespace native {
-DEFINE_DISPATCH(matmul_stub);
-REGISTER_NO_CPU_DISPATCH(matmul_stub);
-} // namespace native
 namespace musa {
 static void quantized_matmul_per_channel(
     at::Tensor mat1, // act
@@ -124,8 +120,7 @@ static at::Tensor q_linear_per_tensor(
         post_op_args,
         post_op_algorithm);
   } else {
-    at::native::matmul_stub(
-        kMUSA,
+    at::native::matmul_kernel(
         M,
         N,
         K,

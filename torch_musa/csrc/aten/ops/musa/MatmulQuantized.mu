@@ -344,5 +344,4 @@ void matmul_kernel(
       unary_post_op);
 }
 
-REGISTER_MUSA_DISPATCH(matmul_stub, &matmul_kernel);
 } // namespace at::native

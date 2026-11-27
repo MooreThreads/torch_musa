@@ -69,6 +69,4 @@ void int8_gemm(
       m, n, k, mat1_ptr, mat1_ld, mat2_ptr, mat2_ld, result_ptr, result_ld);
 }
 
-REGISTER_MUSA_DISPATCH(intmatmul_stub, &int8_gemm);
-
 } // namespace at::native
