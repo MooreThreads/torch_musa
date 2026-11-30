@@ -662,6 +662,30 @@
     PrivateUse1: CumProdOut
 
 
+- func: _log_softmax
+- func: _log_softmax.out
+  dispatch:
+    PrivateUse1: LogSoftmaxOut
+
+- func: _log_softmax_backward_data
+- func: _log_softmax_backward_data.out
+  dispatch:
+    PrivateUse1: LogSoftmaxDataOutBwd
+
+- func: _softmax
+  dispatch:
+    NestedTensorPrivateUse1: softmax_nested
+- func: _softmax.out
+  dispatch:
+    PrivateUse1: SoftmaxOut
+
+- func: _softmax_backward_data
+  dispatch:
+    NestedTensorPrivateUse1: nested_softmax_backward
+- func: _softmax_backward_data.out
+  dispatch:
+    PrivateUse1: SoftmaxOutBwd
+
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ #
 #
 #                         UNSTRUCTURED FUNCTIONS
@@ -3638,22 +3662,6 @@
   dispatch:
     PrivateUse1: smooth_l1_loss_backward_out
 
-- func: _log_softmax
-  dispatch:
-    PrivateUse1: LogSoftmax
-- func: _log_softmax.out
-  structured: false
-  dispatch:
-    PrivateUse1: LogSoftmaxOut
-
-- func: _log_softmax_backward_data
-  dispatch:
-    PrivateUse1: LogSoftmaxDataBwd
-- func: _log_softmax_backward_data.out
-  structured: false
-  dispatch:
-    PrivateUse1: LogSoftmaxDataOutBwd
-
 - func: log_sigmoid_forward.output
   device_guard: True
   dispatch:
@@ -3671,29 +3679,6 @@
 - func: log_sigmoid_backward
   dispatch:
     PrivateUse1: LogSigmoidBackward
-
-- func: _softmax
-  device_guard: True
-  device_check: ExactSame
-  dispatch:
-    PrivateUse1: Softmax
-    NestedTensorPrivateUse1: softmax_nested
-- func: _softmax.out
-  structured: false
-  dispatch:
-    PrivateUse1: SoftmaxOut
-
-- func: _softmax_backward_data
-  device_guard: True
-  device_check: ExactSame
-  dispatch:
-    PrivateUse1: SoftmaxBwd
-    NestedTensorPrivateUse1: nested_softmax_backward
-
-- func: _softmax_backward_data.out
-  structured: false
-  dispatch:
-    PrivateUse1: SoftmaxOutBwd
 
 - func: sort
   dispatch:
