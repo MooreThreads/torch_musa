@@ -1,6 +1,8 @@
+#include <torch/csrc/distributed/c10d/GroupRegistry.hpp>
 #include <torch/csrc/distributed/c10d/symm_mem/SymmetricMemory.hpp>
 #include <torch/csrc/profiler/api.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -518,11 +520,18 @@ void pullModeGraphAllGatherVUpdateParams(
         (MUdeviceptr)((char*)(src[peer]) + src_offset);
     graph_all_gather_info.copyParams[peer].ByteCount =
         static_cast<size_t>(byte_counts[peer]);
-    C10_MUSA_DRIVER_CHECK(driver_api->muGraphExecMemTransferNodeSetParams_(
+    const bool copy_enabled = byte_counts[peer] != 0;
+    C10_MUSA_DRIVER_CHECK(driver_api->muGraphNodeSetEnabled_(
         graph_all_gather_info.graphExec,
         graph_all_gather_info.nodes[peer][2],
-        &graph_all_gather_info.copyParams[peer],
-        graph_all_gather_info.ctx));
+        copy_enabled));
+    if (copy_enabled) {
+      C10_MUSA_DRIVER_CHECK(driver_api->muGraphExecMemTransferNodeSetParams_(
+          graph_all_gather_info.graphExec,
+          graph_all_gather_info.nodes[peer][2],
+          &graph_all_gather_info.copyParams[peer],
+          graph_all_gather_info.ctx));
+    }
 
     auto& finish_param = graph_all_gather_info.waitParams[peer * 2 + 1];
     finish_param.value = graph_all_gather_info.seqNum;
@@ -546,7 +555,8 @@ void graphReduceScatterUpdateParams(
     const size_t offset_in_bytes,
     bool pull_mode,
     bool use_zero_init,
-    bool inplace) {
+    bool inplace,
+    c10::ArrayRef<int64_t> recv_counts = {}) {
   TORCH_CHECK(communicator != nullptr, "invalid communicator");
   const size_t chunk_size_in_bytes = element_count * element_size;
   int rank = communicator->rank_;
@@ -557,7 +567,7 @@ void graphReduceScatterUpdateParams(
   auto* driver_api = c10::musa::DriverAPI::get();
   graph_reduce_scatter_info.seqNum++;
 
-  const bool copy_local = !use_zero_init && !inplace;
+  const bool copy_local = !use_zero_init && !inplace && element_count != 0;
   C10_MUSA_DRIVER_CHECK(driver_api->muGraphNodeSetEnabled_(
       graph_reduce_scatter_info.graphExec,
       graph_reduce_scatter_info.nodes[rank][5],
@@ -574,6 +584,7 @@ void graphReduceScatterUpdateParams(
         graph_reduce_scatter_info.ctx));
   }
 
+  size_t push_offset_in_bytes = 0;
   for (int i = 0; i < world_size; i++) {
     auto& ready_param = graph_reduce_scatter_info.waitParams[i * 2];
     ready_param.value = graph_reduce_scatter_info.seqNum;
@@ -584,6 +595,8 @@ void graphReduceScatterUpdateParams(
         graph_reduce_scatter_info.ctx));
 
     auto& reduce_param = graph_reduce_scatter_info.atomicParams[i];
+    const size_t peer_count =
+        recv_counts.empty() ? element_count : recv_counts[i];
     // the dst ptr is the base address of SymmetricMemory (or src ptr is the
     // base address of SymmetricMemory, in pull mode), but SymmetricMemory might
     // be managed by CachingAllocator, so an offset is needed here.
@@ -593,17 +606,19 @@ void graphReduceScatterUpdateParams(
           (MUdeviceptr)((char*)src[i] + offset_in_bytes + chunk_size_in_bytes * rank);
     } else {
       reduce_param.dst = (MUdeviceptr)((char*)(dst[i]) + offset_in_bytes);
-      reduce_param.src = (MUdeviceptr)((char*)src[0] + chunk_size_in_bytes * i);
+      reduce_param.src = (MUdeviceptr)((char*)src[0] + push_offset_in_bytes);
     }
-    reduce_param.elementCount = element_count;
+    push_offset_in_bytes += peer_count * element_size;
+    reduce_param.elementCount = peer_count;
     reduce_param.operation = atomic_type;
-    if (i == rank) {
-      C10_MUSA_DRIVER_CHECK(driver_api->muGraphNodeSetEnabled_(
-          graph_reduce_scatter_info.graphExec,
-          graph_reduce_scatter_info.nodes[i][2],
-          use_zero_init));
-    }
-    if (i != rank || use_zero_init) {
+    // Empty destinations still take part in the ready/complete handshake.
+    // Reset every payload node since RS and RS-V share this graph.
+    const bool reduce_enabled = peer_count != 0 && (i != rank || use_zero_init);
+    C10_MUSA_DRIVER_CHECK(driver_api->muGraphNodeSetEnabled_(
+        graph_reduce_scatter_info.graphExec,
+        graph_reduce_scatter_info.nodes[i][2],
+        reduce_enabled));
+    if (reduce_enabled) {
       C10_MUSA_DRIVER_CHECK(driver_api->muGraphExecMemAtomicNodeSetParams_(
           graph_reduce_scatter_info.graphExec,
           graph_reduce_scatter_info.nodes[i][2],
@@ -747,6 +762,32 @@ static std::unordered_map<
     c10::hash<CommunicatorKey>>
     group_to_communicator;
 
+ACECollCommunicator* getOrCreateCommunicator(
+    const CommunicatorKey& communicator_key,
+    int rank,
+    int world_size,
+    int device_idx,
+    const std::string& group_name,
+    const c10::intrusive_ptr<SymmetricMemory>& direct_access_hdl) {
+  auto it = group_to_communicator.find(communicator_key);
+  if (it == group_to_communicator.end()) {
+    TORCH_CHECK(
+        direct_access_hdl != nullptr &&
+            direct_access_hdl->world_within_direct_access(),
+        "only support intra node communication");
+    it = group_to_communicator
+             .emplace(
+                 communicator_key,
+                 std::make_unique<ACECollCommunicator>(
+                     rank, world_size, device_idx, group_name))
+             .first;
+    graphCollectiveInit((it->second).get());
+  }
+  auto* communicator = (it->second).get();
+  ensureCollectiveGraphsProfiled(communicator);
+  return communicator;
+}
+
 void lowContentionAllGather(
     at::Tensor& output_tensor,
     at::Tensor& input_tensor,
@@ -760,7 +801,6 @@ void lowContentionAllGather(
       input_is_symm_mem, "input tensor must be allocated from SymmetricMemory");
 
   const CommunicatorKey communicator_key{group_name, input_tensor.get_device()};
-  auto it = group_to_communicator.find(communicator_key);
   auto stream = at::musa::getCurrentMUSAStream();
   size_t input_bytes_ = input_tensor.numel() * input_tensor.element_size();
 
@@ -788,22 +828,14 @@ void lowContentionAllGather(
   const size_t src_base_offset = standard_inplace
       ? input_offset - input_bytes_ * static_cast<size_t>(rank)
       : input_offset;
-  if (it == group_to_communicator.end()) {
-    // init once
-    TORCH_CHECK(
-        input_hdl->world_within_direct_access(),
-        "only support intra node communication");
-    it = group_to_communicator
-             .emplace(
-                 communicator_key,
-                 std::make_unique<ACECollCommunicator>(
-                     rank, world_size, input_tensor.get_device(), group_name))
-             .first;
-    graphCollectiveInit((it->second).get());
-  }
   void* dst_ptr = output_tensor.data_ptr();
-  auto* communicator = (it->second).get();
-  ensureCollectiveGraphsProfiled(communicator);
+  auto* communicator = getOrCreateCommunicator(
+      communicator_key,
+      rank,
+      world_size,
+      input_tensor.get_device(),
+      group_name,
+      input_hdl);
   pullModeGraphAllGatherUpdateParams(
       communicator,
       input_hdl->get_buffer_ptrs(),
@@ -828,6 +860,21 @@ void lowContentionAllGatherVSingle(
       "low_contention_all_gather_v_single expects input and output on the same device");
   const c10::musa::MUSAGuard device_guard(input_tensor.device());
 
+  TORCH_CHECK(
+      input_tensor.scalar_type() == output_tensor.scalar_type(),
+      "low_contention_all_gather_v_single expects input and output tensors to have "
+      "the same dtype");
+  if (input_tensor.numel() == 0 && output_tensor.numel() == 0) {
+    const auto group = c10d::resolve_process_group(group_name);
+    TORCH_CHECK(
+        recv_counts.size() == static_cast<size_t>(group->getSize()) &&
+            std::all_of(
+                recv_counts.begin(),
+                recv_counts.end(),
+                [](int64_t count) { return count == 0; }),
+        "empty all-gather-v requires one zero recv count per rank");
+    return;
+  }
   auto input_hdl = c10d::symmetric_memory::rendezvous(input_tensor, group_name);
   TORCH_CHECK(
       input_hdl != nullptr,
@@ -842,10 +889,6 @@ void lowContentionAllGatherVSingle(
       " entries for world size ",
       world_size);
 
-  TORCH_CHECK(
-      input_tensor.scalar_type() == output_tensor.scalar_type(),
-      "low_contention_all_gather_v_single expects input and output tensors to have "
-      "the same dtype");
   const auto element_size = input_tensor.element_size();
   const auto element_size_i64 = static_cast<int64_t>(element_size);
   const auto max_numel = std::numeric_limits<int64_t>::max() / element_size_i64;
@@ -856,9 +899,8 @@ void lowContentionAllGatherVSingle(
   for (int peer = 0; peer < world_size; ++peer) {
     const int64_t peer_numel = recv_counts[peer];
     TORCH_CHECK(
-        peer_numel > 0,
-        "low_contention_all_gather_v_single currently requires every recv count "
-        "to be positive, but rank ",
+        peer_numel >= 0,
+        "low_contention_all_gather_v_single requires nonnegative recv counts, but rank ",
         peer,
         " has ",
         peer_numel,
@@ -893,10 +935,15 @@ void lowContentionAllGatherVSingle(
 
   const size_t input_offset = input_hdl->get_offset() +
       input_tensor.storage_offset() * input_tensor.element_size();
-  const auto input_iptr = reinterpret_cast<uintptr_t>(input_tensor.data_ptr());
+  // Empty views have a null data_ptr(); their storage still identifies the
+  // inplace rank interval, including an empty interval at the end of output.
+  const auto input_iptr =
+      reinterpret_cast<uintptr_t>(input_tensor.storage().data_ptr().get()) +
+      input_tensor.storage_offset() * element_size;
   const auto output_iptr =
       reinterpret_cast<uintptr_t>(output_tensor.data_ptr());
-  const bool has_overlap = input_iptr < output_iptr + output_nbytes &&
+  const bool has_overlap = input_nbytes != 0 &&
+      input_iptr < output_iptr + output_nbytes &&
       output_iptr < input_iptr + input_nbytes;
   const auto rank_byte_offset = static_cast<size_t>(byte_offsets[rank]);
   const bool standard_inplace = input_iptr == output_iptr + rank_byte_offset;
@@ -911,22 +958,13 @@ void lowContentionAllGatherVSingle(
       standard_inplace ? input_offset - rank_byte_offset : input_offset;
 
   const CommunicatorKey communicator_key{group_name, input_tensor.get_device()};
-  auto it = group_to_communicator.find(communicator_key);
-  if (it == group_to_communicator.end()) {
-    TORCH_CHECK(
-        input_hdl->world_within_direct_access(),
-        "only support intra node communication");
-    it = group_to_communicator
-             .emplace(
-                 communicator_key,
-                 std::make_unique<ACECollCommunicator>(
-                     rank, world_size, input_tensor.get_device(), group_name))
-             .first;
-    graphCollectiveInit((it->second).get());
-  }
-
-  auto* communicator = (it->second).get();
-  ensureCollectiveGraphsProfiled(communicator);
+  auto* communicator = getOrCreateCommunicator(
+      communicator_key,
+      rank,
+      world_size,
+      input_tensor.get_device(),
+      group_name,
+      input_hdl);
   pullModeGraphAllGatherVUpdateParams(
       communicator,
       input_hdl->get_buffer_ptrs(),
@@ -955,6 +993,17 @@ MUatomicType getMUAtomicType(at::ScalarType datatype) {
   }
 }
 
+std::string getReduceScatterOutputControl() {
+  const char* output_control_env =
+      std::getenv("TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL");
+  const std::string output_control =
+      output_control_env != nullptr ? output_control_env : "0";
+  TORCH_CHECK(
+      output_control == "0" || output_control == "1" || output_control == "2",
+      "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL must be 0, 1, or 2");
+  return output_control;
+}
+
 void lowContentionReduceScatter(
     at::Tensor& output_tensor,
     at::Tensor& input_tensor,
@@ -980,7 +1029,6 @@ void lowContentionReduceScatter(
 
   const CommunicatorKey communicator_key{
       group_name, output_tensor.get_device()};
-  auto it = group_to_communicator.find(communicator_key);
   auto stream = at::musa::getCurrentMUSAStream();
 
   const size_t output_size = output_tensor.numel();
@@ -1008,13 +1056,7 @@ void lowContentionReduceScatter(
       "low_contention_reduce_scatter only supports standard inplace "
       "overlap: output must be input.chunk(world_size)[rank]");
 
-  const char* output_control_env =
-      std::getenv("TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL");
-  const std::string output_control =
-      output_control_env != nullptr ? output_control_env : "0";
-  TORCH_CHECK(
-      output_control == "0" || output_control == "1" || output_control == "2",
-      "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL must be 0, 1, or 2");
+  const std::string output_control = getReduceScatterOutputControl();
 
   // Inplace output already contains the local shard; never zero or copy it.
   const bool use_zero_init = output_control != "0" && !inplace;
@@ -1025,21 +1067,13 @@ void lowContentionReduceScatter(
         "otherwise the results will be incorrect.");
   }
 
-  if (it == group_to_communicator.end()) {
-    TORCH_CHECK(
-        use_pull_mode ? input_hdl->world_within_direct_access()
-                      : output_hdl->world_within_direct_access(),
-        "only support intra node communication");
-    it = group_to_communicator
-             .emplace(
-                 communicator_key,
-                 std::make_unique<ACECollCommunicator>(
-                     rank, world_size, output_tensor.get_device(), group_name))
-             .first;
-    graphCollectiveInit((it->second).get());
-  }
-  auto* communicator = (it->second).get();
-  ensureCollectiveGraphsProfiled(communicator);
+  auto* communicator = getOrCreateCommunicator(
+      communicator_key,
+      rank,
+      world_size,
+      output_tensor.get_device(),
+      group_name,
+      use_pull_mode ? input_hdl : output_hdl);
 
   std::vector<void*> src_ptrs = use_pull_mode
       ? input_hdl->get_buffer_ptrs()
@@ -1085,6 +1119,137 @@ void lowContentionReduceScatter(
   }
 }
 
+void lowContentionReduceScatterVSingle(
+    at::Tensor& output_tensor,
+    const at::Tensor& input_tensor,
+    c10::ArrayRef<int64_t> recv_counts,
+    const std::string& reduce_op,
+    const std::string& group_name) {
+  TORCH_CHECK(
+      input_tensor.device() == output_tensor.device(),
+      "reduce-scatter-v expects input and output on the same device");
+  const c10::musa::MUSAGuard device_guard(output_tensor.device());
+  TORCH_CHECK(
+      input_tensor.is_contiguous() && output_tensor.is_contiguous(),
+      "reduce-scatter-v expects contiguous input and output");
+  TORCH_CHECK(
+      input_tensor.scalar_type() == output_tensor.scalar_type(),
+      "reduce-scatter-v expects input and output with the same dtype");
+  TORCH_CHECK(
+      reduce_op == "sum" || reduce_op == "avg",
+      "Only sum and avg reduce are supported, but got: ",
+      reduce_op);
+  const auto atomic_type = getMUAtomicType(input_tensor.scalar_type());
+  const auto group = c10d::resolve_process_group(group_name);
+  const int rank = group->getRank();
+  const int world_size = group->getSize();
+  TORCH_CHECK(
+      recv_counts.size() == static_cast<size_t>(world_size),
+      "recv_counts must contain one entry per rank");
+  const size_t element_size = input_tensor.element_size();
+  const auto max_numel =
+      std::numeric_limits<int64_t>::max() / static_cast<int64_t>(element_size);
+  int64_t total_numel = 0;
+  int64_t local_offset = 0;
+  int64_t max_count = 0;
+  for (int peer = 0; peer < world_size; ++peer) {
+    const int64_t count = recv_counts[peer];
+    TORCH_CHECK(count >= 0, "recv_counts must be nonnegative");
+    TORCH_CHECK(
+        count <= max_numel - total_numel,
+        "recv_counts byte size sum overflows int64_t");
+    if (peer == rank) {
+      local_offset = total_numel;
+    }
+    total_numel += count;
+    max_count = std::max(max_count, count);
+  }
+  TORCH_CHECK(
+      input_tensor.numel() == total_numel,
+      "input numel must equal sum(recv_counts)");
+  TORCH_CHECK(
+      output_tensor.numel() == recv_counts[rank],
+      "output numel must equal recv_counts[rank]");
+  // An all-empty collective needs neither storage nor graph signal updates.
+  if (total_numel == 0) {
+    return;
+  }
+  const size_t storage_offset = output_tensor.storage_offset() * element_size;
+  TORCH_CHECK(
+      storage_offset <= output_tensor.storage().nbytes() &&
+          static_cast<size_t>(max_count) * element_size <=
+              output_tensor.storage().nbytes() - storage_offset,
+      "reduce-scatter-v output backing must have room for max(recv_counts)");
+  const size_t input_bytes = input_tensor.numel() * element_size;
+  const size_t output_bytes = output_tensor.numel() * element_size;
+  const auto input_iptr = reinterpret_cast<uintptr_t>(input_tensor.data_ptr());
+  const auto output_iptr =
+      reinterpret_cast<uintptr_t>(output_tensor.data_ptr());
+  const bool has_overlap = input_bytes != 0 && output_bytes != 0 &&
+      input_iptr < output_iptr + output_bytes &&
+      output_iptr < input_iptr + input_bytes;
+  TORCH_CHECK(
+      !has_overlap,
+      "low_contention_reduce_scatter_v does not support inplace overlap "
+      "between input and output");
+  auto output_hdl =
+      c10d::symmetric_memory::rendezvous(output_tensor, group_name);
+  TORCH_CHECK(
+      output_hdl != nullptr,
+      "push reduce-scatter-v expects output in symmetric memory");
+  TORCH_CHECK(
+      output_hdl->world_within_direct_access(),
+      "only support intra node communication");
+
+  const std::string output_control = getReduceScatterOutputControl();
+  const bool use_zero_init = output_control != "0";
+  if (output_control == "2") {
+    TORCH_WARN_ONCE(
+        "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL=2 requires the caller to "
+        "zero the output tensor before each reduce_scatter_v; otherwise the "
+        "results will be incorrect.");
+  }
+
+  const CommunicatorKey communicator_key{
+      group_name, output_tensor.get_device()};
+  auto* communicator = getOrCreateCommunicator(
+      communicator_key,
+      rank,
+      world_size,
+      output_tensor.get_device(),
+      group_name,
+      output_hdl);
+  void* src = input_tensor.data_ptr();
+  auto dst_ptrs = output_hdl->get_buffer_ptrs();
+  auto stream = at::musa::getCurrentMUSAStream();
+  if (use_zero_init && output_control == "1" && output_tensor.numel() != 0) {
+    C10_MUSA_CHECK(musaMemsetAsync(
+        output_tensor.data_ptr(),
+        0,
+        output_tensor.numel() * element_size,
+        stream));
+  }
+  graphReduceScatterUpdateParams(
+      communicator,
+      &src,
+      dst_ptrs.data(),
+      static_cast<char*>(src) + local_offset * element_size,
+      output_tensor.data_ptr(),
+      recv_counts[rank],
+      element_size,
+      atomic_type,
+      output_hdl->get_offset() + storage_offset,
+      /*pull_mode=*/false,
+      use_zero_init,
+      /*inplace=*/false,
+      recv_counts);
+  C10_MUSA_CHECK(musaGraphLaunch(
+      communicator->reduce_scatter_push_mode_info_.graphExec, stream));
+  if (reduce_op == "avg") {
+    output_tensor.mul_(1.0f / static_cast<float>(world_size));
+  }
+}
+
 void lowContentionAllReduce(
     at::Tensor& input_tensor,
     const std::string& reduce_op,
@@ -1114,22 +1279,13 @@ void lowContentionAllReduce(
   }
 
   const CommunicatorKey communicator_key{group_name, input_tensor.get_device()};
-  auto it = group_to_communicator.find(communicator_key);
-  if (it == group_to_communicator.end()) {
-    TORCH_CHECK(
-        input_hdl->world_within_direct_access(),
-        "only support intra node communication");
-    it = group_to_communicator
-             .emplace(
-                 communicator_key,
-                 std::make_unique<ACECollCommunicator>(
-                     rank, world_size, input_tensor.get_device(), group_name))
-             .first;
-    graphCollectiveInit((it->second).get());
-  }
-
-  auto* communicator = (it->second).get();
-  ensureCollectiveGraphsProfiled(communicator);
+  auto* communicator = getOrCreateCommunicator(
+      communicator_key,
+      rank,
+      world_size,
+      input_tensor.get_device(),
+      group_name,
+      input_hdl);
   TORCH_CHECK(
       communicator->rank_ == rank && communicator->world_size_ == world_size,
       "low_contention_allreduce: process group metadata changed");
@@ -1169,6 +1325,8 @@ TORCH_LIBRARY_FRAGMENT(symm_mem, m) {
   m.def(
       "low_contention_reduce_scatter(Tensor(a!) output_tensor, Tensor input_tensor, str reduce_op, str group_name) -> ()");
   m.def(
+      "low_contention_reduce_scatter_v_single(Tensor(a!) output_tensor, Tensor input_tensor, int[] recv_counts, str reduce_op, str group_name) -> ()");
+  m.def(
       "low_contention_allreduce(Tensor(a!) input_tensor, str reduce_op, str group_name) -> ()");
 }
 
@@ -1176,5 +1334,8 @@ TORCH_LIBRARY_IMPL(symm_mem, PrivateUse1, m) {
   m.impl("low_contention_all_gather", lowContentionAllGather);
   m.impl("low_contention_all_gather_v_single", lowContentionAllGatherVSingle);
   m.impl("low_contention_reduce_scatter", lowContentionReduceScatter);
+  m.impl(
+      "low_contention_reduce_scatter_v_single",
+      lowContentionReduceScatterVSingle);
   m.impl("low_contention_allreduce", lowContentionAllReduce);
 }

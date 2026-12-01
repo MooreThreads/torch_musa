@@ -2891,7 +2891,7 @@
 - func: _foreach_copy_
   device_guard: True
   dispatch:
-    PrivateUse1: foreach_tensor_copy_list_kernel_cuda_
+    PrivateUse1: ForeachCopy_
 
 - func: gated_silu
   dispatch:

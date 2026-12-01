@@ -13,7 +13,7 @@ from torch_musa.distributed._composable.fsdp.zero_copy._bucket_layout import (
     BucketLayoutPlanner,
     ParamSpec,
 )
-from torch_musa.testing.common_dist import MultiProcessingTest
+from torch_musa.testing.common_dist import MultiProcessingTest, skip_if_lt_x_gpu
 
 _WORLD_SIZE = 4
 _SHARD_GROUPS = ((0, 1), (2, 3))
@@ -50,6 +50,7 @@ def _layout_signature(layout):
     )
 
 
+@skip_if_lt_x_gpu(_WORLD_SIZE)
 class TestBucketLayout(MultiProcessingTest):
     """Distributed protocol tests for the bucket layout planner."""
 

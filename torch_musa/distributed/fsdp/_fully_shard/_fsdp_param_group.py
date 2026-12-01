@@ -1,9 +1,7 @@
 # pylint: disable=all
-""" 
-adapt to lazy_hsdp_allreduce switch in post_backward
-realize the all_reduce for lazy_hsdp usage
-"""
+"""Deferred HSDP all-reduce integration for FSDP2 parameter groups."""
 import logging
+import os
 from typing import Any
 
 import torch
@@ -32,6 +30,10 @@ logger = logging.getLogger("torch.distributed.fsdp.fully_shard")
 
 
 def post_backward(self, *unused: Any):
+    """Dispatch post-backward reduction to zero-copy or native FSDP2."""
+    if (runtime := getattr(self, "_zero_copy_runtime", None)) is not None:
+        runtime.post_backward()
+        return
     # This follows the PyTorch 2.13 post-backward lifecycle for every FSDP
     # parameter group. Lazy HSDP only changes whether the HSDP all-reduce is
     # issued here or deferred to the root callback.
@@ -73,6 +75,23 @@ def post_backward(self, *unused: Any):
             ):
                 fsdp_params_with_grad.append(fsdp_param)
                 unsharded_grads.append(fsdp_param.unsharded_zero_grad_data)
+        if (
+            fsdp_params_with_grad
+            and len(self.modules) > 1
+            and self._is_hsdp
+            and getattr(self, "lazy_hsdp_allreduce", False)
+        ):
+            # Partial backwards must accumulate into the same flat HSDP layout.
+            grads_by_param = dict(zip(fsdp_params_with_grad, unsharded_grads))
+            fsdp_params_with_grad = [
+                param for param in self.fsdp_params if param.sharded_param.requires_grad
+            ]
+            unsharded_grads = [
+                grads_by_param[param]
+                if param in grads_by_param
+                else param.unsharded_zero_grad_data.to(unsharded_grads[0].dtype)
+                for param in fsdp_params_with_grad
+            ]
         if self.reshard_after_backward:
             self.reshard()
 
@@ -109,7 +128,7 @@ def post_backward(self, *unused: Any):
         else:
             all_reduce_stream = self.comm_ctx.all_reduce_stream
         lazy_hsdp_allreduce = (
-            getattr(self, 'lazy_hsdp_allreduce', False)
+            getattr(self, "lazy_hsdp_allreduce", False)
             and all_reduce_pg is not None
             and self.all_reduce_grads
         )
@@ -123,7 +142,7 @@ def post_backward(self, *unused: Any):
             )
         all_reduce_grads = (
             self.all_reduce_grads
-            and not getattr(self, 'lazy_hsdp_allreduce', False)
+            and not getattr(self, "lazy_hsdp_allreduce", False)
         )
         self._wait_for_post_backward()
         (
@@ -163,15 +182,13 @@ def post_backward(self, *unused: Any):
         )
         if is_partial_group_backward:
             self.device_handle.current_stream().wait_event(self._post_reduce_event)
-        if all_reduce_input is not None and not getattr(self, 'lazy_hsdp_allreduce', False):
+        if all_reduce_input is not None and not getattr(self, "lazy_hsdp_allreduce", False):
             if self.device.type != "cpu":
                 if all_reduce_event is None:
                     raise AssertionError(
                         "Expected all_reduce_event to be set for non-CPU device"
                     )
-            self._all_reduce_state = AllReduceState(
-                all_reduce_input, all_reduce_event
-            )
+            self._all_reduce_state = AllReduceState(all_reduce_input, all_reduce_event)
 
 def post_backward_final_lazy_hsdp_all_reduce(self):
     """
@@ -187,6 +204,9 @@ def post_backward_final_lazy_hsdp_all_reduce(self):
     4. It saves the all-reduce state in `_all_reduce_state` to keep the
         all-reduce input alive until the end of backward.
     """
+    if (runtime := getattr(self, "_zero_copy_runtime", None)) is not None:
+        runtime.lazy_hsdp_all_reduce()
+        return
     assert (self._partial_reduce_output is not None), (
         "HSDP all-reduce called without reduce-scatter output."
     )
@@ -217,14 +237,13 @@ def post_backward_final_lazy_hsdp_all_reduce(self):
 
     if all_reduce_input is not None:
         assert all_reduce_event is not None
-        self._all_reduce_state = AllReduceState(
-            all_reduce_input, all_reduce_event
-        )
+        self._all_reduce_state = AllReduceState(all_reduce_input, all_reduce_event)
 
 def post_backward_final_lazy_hsdp_update_grads(self):
-    """
-    Refresh grads for each param
-    """
+    """Write deferred HSDP all-reduce results into sharded gradients."""
+    if (runtime := getattr(self, "_zero_copy_runtime", None)) is not None:
+        runtime.lazy_hsdp_update_grads()
+        return
     self._partial_reduce_output = None
 
     post_reduce_event = lazy_hsdp_update_grads(
@@ -247,6 +266,7 @@ def post_backward_final_lazy_hsdp_update_grads(self):
 
 
 def _apply_fsdp_param_group_patch():
+    """Install lazy HSDP dispatch methods on PyTorch FSDPParamGroup."""
     (torch.distributed.fsdp._fully_shard._fsdp_param_group.FSDPParamGroup
     .post_backward) = post_backward
     (torch.distributed.fsdp._fully_shard._fsdp_param_group.FSDPParamGroup.

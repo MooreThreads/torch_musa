@@ -18,20 +18,14 @@ from torch.distributed._state_dict_utils import (
 def _create_cpu_state_dict(
     state_dict: Dict[str, Any], pin_memory: bool = False, share_memory: bool = False
 ) -> Dict[str, Any]:
-    """
-    Given a state_dict, create another state_dict with the same structure and elements.
-    However, all tensors in the returned state_dict are new tensors on CPU. These
-    tensors can be placed on pin_memory or share_memory based on the provided arguments.
+    """Prepare staging buffers while preserving uneven DTensor metadata on CPU.
 
-    .. warning::
-        Setting both `pin_memory` and `share_memory` to True significantly increases the
-        latency of this method because of the nuances which require us to register memory
-        as pinned directly as opposed to relying on the pin_memory cache allocator. This
-        option should only be used for long lived tensors which are required to be shared.
-        This is not the case as long as at least one of `pin_memory` or `share_memory` is
-         set to False.
-
+    Non-scalar plain tensors honor pin/share options; DTensors use metadata-aware
+    CPU conversion and may alias CPU inputs. ShardedTensors pass through unchanged.
+    The staging caller copies values into the prepared buffers.
     """
+
+    from ._composable.fsdp.zero_copy._uneven_dtensor import _cpu_dtensor
 
     def tensor_func(
         obj: torch.Tensor,
@@ -73,7 +67,7 @@ def _create_cpu_state_dict(
     ret = _iterate_state_dict(
         state_dict,
         _identity_func,
-        _identity_func,
+        _cpu_dtensor,
         tensor_func,
         pg=None,
         device=None,
@@ -89,5 +83,7 @@ def _apply_state_dict_utils_patch() -> None:
     Apply the state_dict_utils patch.
     """
     from torch.distributed import _state_dict_utils
+    from torch.distributed.checkpoint import staging
 
     _state_dict_utils._create_cpu_state_dict = _create_cpu_state_dict
+    staging._create_cpu_state_dict = _create_cpu_state_dict

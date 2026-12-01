@@ -1,7 +1,6 @@
 """Custom FSDP2 overlap settings"""
 
 # pylint: disable=C0301,C0415,W0602,W0613,C0103,R1710
-import logging
 import os
 import warnings
 from enum import Enum
@@ -34,7 +33,7 @@ from torch.distributed.fsdp._fully_shard._fsdp_api import (
 import torch.distributed._symmetric_memory as symm_mem
 from torch.profiler import record_function
 
-logger = logging.getLogger(__name__)
+_TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL_ENV = "TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL"
 
 
 class IntraNodeLowContentionCommAllocMixin:
@@ -78,9 +77,20 @@ class IntraNodeLowContentionCommAllGather(
         input_tensor: torch.Tensor,
         group: dist.ProcessGroup,
         async_op: bool = False,
+        recv_counts: Optional[Sequence[int]] = None,
     ) -> Optional[dist.Work]:
         assert not async_op, "async all-gather is not supported currently"
         group_name = torch.distributed._get_process_group_name(group)
+
+        if recv_counts is not None:
+            with record_function("low_contention_all_gather_v_single"):
+                torch.ops.symm_mem.low_contention_all_gather_v_single(
+                    output_tensor,
+                    input_tensor,
+                    recv_counts,
+                    group_name,
+                )
+            return None
 
         with record_function("low_contention_all_gather"):
             torch.ops.symm_mem.low_contention_all_gather(
@@ -129,18 +139,63 @@ class IntraNodeLowContentionCommReduceScatter(
         group: dist.ProcessGroup,
         op: _ReduceOp,
         async_op: bool = False,
+        recv_counts: Optional[Sequence[int]] = None,
     ) -> Optional[dist.Work]:
         # Prepare the allocator for the next FSDP2 reduce-scatter cycle.  The
         # two allocate() calls happen before this collective is invoked.
         self._fsdp2_allow_native_buffer_allocation = True
         assert not async_op, "async all-gather is not supported currently"
-        group_name = torch.distributed._get_process_group_name(group)
-
-        reduce_str = self._op_to_str.get(op, None)
+        reduce_str = self._op_to_str.get(op)
         if not reduce_str:
             raise RuntimeError(f"Unsupported reduce op: {op}")
 
+        group_name = torch.distributed._get_process_group_name(group)
+        if recv_counts is not None:
+            input_bytes = input_tensor.numel() * input_tensor.element_size()
+            output_bytes = output_tensor.numel() * output_tensor.element_size()
+            input_ptr = input_tensor.data_ptr()
+            output_ptr = output_tensor.data_ptr()
+            if (
+                input_bytes != 0
+                and output_bytes != 0
+                and input_ptr < output_ptr + output_bytes
+                and output_ptr < input_ptr + input_bytes
+            ):
+                raise RuntimeError(
+                    "low-contention reduce-scatter-v does not support inplace "
+                    "overlap between input and output"
+                )
+            if os.environ.get(_TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL_ENV, "0") == "2":
+                output_tensor.zero_()
+            with record_function("low_contention_reduce_scatter_v_single"):
+                torch.ops.symm_mem.low_contention_reduce_scatter_v_single(
+                    output_tensor,
+                    input_tensor,
+                    recv_counts,
+                    reduce_str,
+                    group_name,
+                )
+            return None
+
+        rank = dist.get_rank(group)
+        world_size = dist.get_world_size(group)
+        output_bytes = output_tensor.numel() * output_tensor.element_size()
+        is_inplace = (
+            input_tensor.numel() == output_tensor.numel() * world_size
+            and output_tensor.data_ptr()
+            == input_tensor.data_ptr() + output_bytes * rank
+        )
+        if is_inplace:
+            # Check before output_tensor.zero_() below: with aliased buffers,
+            # that initialization would clear the reduce-scatter input.
+            raise RuntimeError(
+                "FSDP2 uses out-of-place low-contention reduce-scatter; "
+                "input/output aliasing is invalid here"
+            )
+
         with record_function("low_contention_reduce_scatter"):
+            if os.environ.get(_TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL_ENV, "0") == "2":
+                output_tensor.zero_()
             torch.ops.symm_mem.low_contention_reduce_scatter(
                 output_tensor,
                 input_tensor,
@@ -259,6 +314,8 @@ def _maybe_set_custom_comm(fsdp_module: FSDPModule | list[FSDPModule]) -> None:
         fsdp_module = fsdp_module[0]
 
     fsdp_param_group = fsdp_module._get_fsdp_state()._fsdp_param_group
+    if fsdp_param_group is None:
+        return
 
     arch_version = torch.musa.core._utils._get_musa_arch()
     # we disable custom all-gather/reduce-scatter by default

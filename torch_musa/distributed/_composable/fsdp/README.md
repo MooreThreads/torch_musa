@@ -1,18 +1,41 @@
-# FSDP2 Computation/Communication Overlap on MUSA
+# FSDP2 Optimizations on MUSA
 
 This directory contains the `torch_musa` patches for PyTorch composable FSDP2
 (`torch.distributed.fsdp.fully_shard`). The patches keep the FSDP2 user API
-unchanged, but can replace the all-gather and reduce-scatter communication
-paths and adjust the MUSA streams used for FSDP2 computation/communication
-overlap.
+unchanged and provide two optional optimizations:
 
-The optimization is mainly for intra-node FSDP2 training. It targets parameter
-all-gather in forward/backward prefetch paths and gradient reduce-scatter in
-backward, so that communication can overlap better with model computation.
+- **Communication/overlap**: replace the all-gather and reduce-scatter
+  communication paths and adjust the MUSA streams used for FSDP2
+  computation/communication overlap.
+- **Zero copy (experimental)**: remove the extra full-parameter buffer and copy
+  required after all-gather. See [zero_copy/README.md](zero_copy/README.md).
 
-## Recommended Usage
+The communication/overlap optimization is mainly for intra-node FSDP2 training.
+It targets parameter all-gather in forward/backward prefetch paths and gradient
+reduce-scatter in backward, so that communication can overlap better with model
+computation.
 
-Most users only need to set `TORCH_MUSA_FSDP2_COMM_TYPE`.
+## Zero Copy FSDP
+
+> **Experimental:** Zero copy FSDP is under active development. Its APIs,
+> communication behavior, and performance characteristics may change, and it
+> is not yet recommended as the default training path.
+
+Zero copy FSDP reduces memory traffic by avoiding the extra full-parameter
+buffer and copy after all-gather. When bucket layout planning is relatively
+even, peak device memory is also expected to decrease. Enable it with
+`TORCH_MUSA_ENABLE_ZERO_COPY_FSDP=1`; when the `enable_zero_copy` argument is
+omitted, `fully_shard()` follows that environment setting.
+
+Zero copy is independent of the communication and overlap settings described
+below and can be combined with them. See
+[zero_copy/README.md](zero_copy/README.md) for supported configurations,
+explicit per-call usage, and checkpointing notes.
+
+## Communication/Overlap Usage
+
+For communication/overlap optimization, most users only need to set
+`TORCH_MUSA_FSDP2_COMM_TYPE`.
 
 ```bash
 export TORCH_MUSA_FSDP2_COMM_TYPE=1
@@ -32,26 +55,23 @@ intended for the custom communication path.
 
 ## Import Order
 
-Set the environment variables before importing `torch_musa`. The safest pattern
-is to set them in the shell before starting Python. The FSDP2 overlap policy is
-resolved while the `torch_musa` FSDP2 patch is installed, so changing these
-environment variables later in the same process may not update the selected
-overlap policy.
+Set the environment variables before importing `torch`. The safest pattern is
+to set them in the shell before starting Python. The FSDP2 patches are installed
+when `torch` loads `torch_musa`, so changing these environment variables after
+FSDP2 initialization may not update the selected overlap policy.
 
-Import `torch_musa` before importing `fully_shard`, so that the FSDP2 patch is
-installed before `fully_shard` is bound in user code:
+Import `torch` before importing `fully_shard`, so that `torch` loads `torch_musa`
+and installs the FSDP2 patch before `fully_shard` is bound in user code:
 
 ```python
 import torch
-import torch_musa  # applies torch_musa distributed/FSDP2 patches
 from torch.distributed.fsdp import fully_shard
 
 # Build the model, initialize process groups/device meshes, then call fully_shard
 # exactly as in regular PyTorch FSDP2 code.
 ```
 
-If `fully_shard` was imported before `torch_musa`, restart the process or
-re-import it after importing `torch_musa`.
+If `fully_shard` was imported before `torch`, restart the process.
 
 ## Environment Variables
 
@@ -107,7 +127,15 @@ When `TORCH_MUSA_FSDP2_OVERLAP_LEVEL` is unset, setting
 `TORCH_MUSA_FSDP2_DISABLE_OVERLAP=0` raises an error because its corresponding
 overlap level `4` is disabled.
 
+### `TORCH_MUSA_ENABLE_ZERO_COPY_FSDP`
+
+Enables zero copy FSDP2 by default when `enable_zero_copy` is not passed to
+`fully_shard()`. See [zero_copy/README.md](zero_copy/README.md) for details.
+
 ## Common Configurations
+
+Except for the zero copy example, the configurations below assume
+`TORCH_MUSA_ENABLE_ZERO_COPY_FSDP` is unset.
 
 Baseline behavior:
 
@@ -121,6 +149,15 @@ Recommended custom overlap optimization:
 
 ```bash
 export TORCH_MUSA_FSDP2_COMM_TYPE=1
+unset TORCH_MUSA_FSDP2_OVERLAP_LEVEL
+python train.py
+```
+
+Recommended custom overlap with zero copy FSDP2:
+
+```bash
+export TORCH_MUSA_FSDP2_COMM_TYPE=1
+export TORCH_MUSA_ENABLE_ZERO_COPY_FSDP=1
 unset TORCH_MUSA_FSDP2_OVERLAP_LEVEL
 python train.py
 ```
@@ -144,4 +181,3 @@ python train.py
 Only set `TORCH_MUSA_FSDP2_OVERLAP_LEVEL` when you need to compare or debug a
 specific overlap mode. For regular use, prefer selecting the communication path
 with `TORCH_MUSA_FSDP2_COMM_TYPE` and leave the overlap level unset.
-
