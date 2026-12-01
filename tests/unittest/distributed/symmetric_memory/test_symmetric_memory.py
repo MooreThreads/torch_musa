@@ -424,6 +424,113 @@ class TestSymmetricMemoryOps(MultiProcessingTest):
         )
         self.assertEqual(output, expected)
 
+    def test_low_contention_all_gather_v_empty_shards(self):
+        """Empty rank views retain inplace offsets and participate in signaling."""
+        device = torch.musa.current_device()
+        group_name = self._get_default_group_name()
+        op = torch.ops.symm_mem.low_contention_all_gather_v_single
+        for dtype in (torch.float32, torch.bfloat16, torch.uint8):
+            empty_tensor = torch.empty(0, device=device, dtype=dtype)
+            op(empty_tensor, empty_tensor, [0] * self.world_size, group_name)
+            for counts in ([0, 7, 0, 13], [3, 0, 17, 0], [2, 3, 5, 7], [0, 0, 0, 19]):
+                for inplace in (False, True):
+                    guard = 23
+                    backing = empty(
+                        guard + sum(counts) + guard, device=device, dtype=dtype
+                    )
+                    backing.fill_(97)
+                    output = (
+                        backing.narrow(0, guard, sum(counts))
+                        if inplace
+                        else torch.empty(sum(counts), device=device, dtype=dtype)
+                    )
+                    offset = sum(counts[: self.rank]) if inplace else 0
+                    local = backing.narrow(0, guard + offset, counts[self.rank])
+                    local.fill_(self.rank + 1)
+                    op(output, local, counts, group_name)
+                    expected = torch.cat(
+                        [
+                            torch.full((count,), rank + 1, device=device, dtype=dtype)
+                            for rank, count in enumerate(counts)
+                        ]
+                    )
+                    self.assertEqual(output, expected)
+                    self.assertEqual(
+                        backing[:guard], torch.full_like(backing[:guard], 97)
+                    )
+                    self.assertEqual(
+                        backing[-guard:], torch.full_like(backing[-guard:], 97)
+                    )
+
+    def test_low_contention_reduce_scatter_v_single(self):
+        """Check variable counts and empty peers against all-reduce plus slicing."""
+        self.run_subtests(
+            {
+                "dtype": [torch.float32, torch.float16, torch.bfloat16],
+                "reduce_op": ["sum", "avg"],
+                "output_control": ["0", "1", "2"],
+            },
+            self._test_low_contention_reduce_scatter_v_single,
+        )
+
+    def _test_low_contention_reduce_scatter_v_single(
+        self, dtype, reduce_op, output_control
+    ):
+        device = torch.musa.current_device()
+        group_name = self._get_default_group_name()
+        op = torch.ops.symm_mem.low_contention_reduce_scatter_v_single
+        env = {"TORCH_MUSA_SYMM_MEM_RS_OUTPUT_CONTROL": output_control}
+        with patch.dict(os.environ, env):
+            # Change empty peers on the same graph, with native and symmetric inputs.
+            cases = (
+                ([13, 29, 7, 51], torch.empty),
+                ([0, 257, 0, 509], empty),
+                ([509, 0, 257, 0], torch.empty),
+            )
+            for counts, allocate_input in cases:
+                input_tensor = allocate_input(sum(counts), dtype=dtype, device=device)
+                input_tensor.copy_(
+                    torch.arange(sum(counts), device=device, dtype=torch.float32)
+                    .remainder_(7)
+                    .add_(self.rank)
+                )
+                original_input = input_tensor.clone()
+                reference = input_tensor.clone()
+                dist.all_reduce(reference)
+                if reduce_op == "avg":
+                    reference.div_(self.world_size)
+                offset = sum(counts[: self.rank])
+                expected = reference.narrow(0, offset, counts[self.rank])
+
+                # Both the common nonzero view offset and unused tail stay intact.
+                guard = 19
+                backing = empty(guard + max(counts) + guard, dtype=dtype, device=device)
+                backing.fill_(23)
+                output = backing.narrow(0, guard, counts[self.rank])
+                if output_control == "2":
+                    output.zero_()
+                op(output, input_tensor, counts, reduce_op, group_name)
+                self.assertEqual(output, expected)
+                self.assertEqual(input_tensor, original_input)
+                self.assertEqual(backing[:guard], torch.full_like(backing[:guard], 23))
+                tail = backing[guard + counts[self.rank] :]
+                self.assertEqual(tail, torch.full_like(tail, 23))
+
+            # Ordinary push RS shares the graph and must re-enable empty peers.
+            equal_input = torch.full(
+                (31 * self.world_size,), self.rank + 1, dtype=dtype, device=device
+            )
+            equal_output = empty(31, dtype=dtype, device=device)
+            if output_control == "2":
+                equal_output.zero_()
+            torch.ops.symm_mem.low_contention_reduce_scatter(
+                equal_output, equal_input, reduce_op, group_name
+            )
+            value = self.world_size * (self.world_size + 1) / 2
+            if reduce_op == "avg":
+                value /= self.world_size
+            self.assertEqual(equal_output, torch.full_like(equal_output, value))
+
     def test_low_contention_reduce_scatter_modes(self):
         self.run_subtests(
             {
