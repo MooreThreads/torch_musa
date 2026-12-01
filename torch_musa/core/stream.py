@@ -2,6 +2,8 @@
 
 # pylint: disable=invalid-name, R1705, E1123, E1120, C0325, W0621, W0622, W0222, W0246
 import ctypes
+from collections import deque
+from threading import Lock
 from typing import Any, Optional
 import torch
 import torch_musa
@@ -65,7 +67,7 @@ class Stream(torch_musa._MUSAC._MusaStreamBase):
         Args:
             stream (Stream): a stream to synchronize.
         """
-        self.wait_event(stream.record_event())
+        _wait_for_stream(self, stream)
 
     def query(self):
         return super().query()
@@ -213,6 +215,50 @@ class Event(torch_musa._MUSAC._MusaEventBase):
             return f"<torch_musa.Event {self._as_parameter_.value:#x}>"
         else:
             return "<torch_musa.Event uninitialized>"
+
+
+class _StreamWaitState:
+    """Track the Event dependencies of cross-stream waits on one stream."""
+
+    def __init__(self):
+        self.events = deque()
+        self.lock = Lock()
+        self.completion_event = Event()
+
+
+_stream_wait_states = {}
+_stream_wait_states_lock = Lock()
+
+
+def _stream_wait_key(stream: Stream):
+    """Return the stable identity of a MUSA stream."""
+    return (stream.device_type, stream.device_index, stream.stream_id)
+
+
+def _get_stream_wait_state(stream: Stream) -> _StreamWaitState:
+    """Return the wait state shared by wrappers of the same MUSA stream."""
+    key = _stream_wait_key(stream)
+    with _stream_wait_states_lock:
+        state = _stream_wait_states.get(key)
+        if state is None:
+            state = _StreamWaitState()
+            _stream_wait_states[key] = state
+        return state
+
+
+def _wait_for_stream(stream: Stream, other: Stream):
+    """Enqueue a cross-stream wait while retaining its Event until consumed."""
+    # MUSA event destruction is not safe while a cross-stream wait is pending.
+    # Keep producer events until a completion event proves this stream has
+    # consumed all waits recorded since the previous guard.
+    state = _get_stream_wait_state(stream)
+    with state.lock:
+        if state.events and state.completion_event.query():
+            state.events.clear()
+        wait_event = other.record_event()
+        stream.wait_event(wait_event)
+        state.events.append(wait_event)
+        state.completion_event.record(stream)
 
 
 class StreamContext:
