@@ -224,7 +224,9 @@ update_kineto_source() {
   else
     git submodule update --init --recursive --depth 1
   fi
-  echo "gitdir: $TORCH_MUSA_HOME/.git/modules/third_party/kineto" > ./third_party/kineto/.git
+  local kineto_git_dir
+  kineto_git_dir=$(git -C third_party/kineto rev-parse --absolute-git-dir)
+  echo "gitdir: $kineto_git_dir" > ./third_party/kineto/.git
   cp -r third_party/kineto ${PYTORCH_PATH}/third_party/
 }
 
