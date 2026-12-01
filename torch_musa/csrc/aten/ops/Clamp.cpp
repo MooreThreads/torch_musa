@@ -1,31 +1,23 @@
-#include <ATen/ExpandUtils.h>
+#include <limits>
+
+#include <ATen/TensorIterator.h>
 #include <ATen/native/BinaryOps.h>
 #include <ATen/native/TensorCompare.h>
-#include <torch/library.h>
 
 #ifndef AT_PER_OPERATOR_HEADERS
 #include <ATen/Functions.h>
-#include <ATen/NativeFunctions.h>
 #else
-#include <ATen/ops/full_like.h>
-#include <ATen/ops/result_type.h>
-#include <ATen/ops/result_type_native.h>
-#include <ATen/ops/where_native.h>
+#include <ATen/ops/empty_like.h>
 #endif
 
-#include <ATen/TensorIterator.h>
-
-#include "torch_musa/csrc/aten/ops/TensorFactory.h"
+#include "torch_musa/csrc/aten/mudnn/Unary.h"
+#include "torch_musa/csrc/aten/ops/ElemwiseHelpers.h"
 #include "torch_musa/csrc/aten/utils/MudnnUtils.h"
 #include "torch_musa/csrc/aten/utils/Utils.h"
-
-#include "Binary.h"
-#include "torch_musa/csrc/aten/mudnn/Ternary.h"
-#include "torch_musa/csrc/aten/mudnn/Unary.h"
+#include "torch_musa/csrc/core/MUSAGuard.h"
 
 namespace at {
 namespace musa {
-using TERNARY_MODE = ::musa::dnn::Ternary::Mode;
 
 template <typename T>
 void CallCLIP(
@@ -116,28 +108,56 @@ void ClampScalarCall(
   }
 }
 
-void ClampTensorCall(
-    Tensor& output,
-    const Tensor& self,
-    const Tensor& input1,
-    const Tensor& input2,
-    TERNARY_MODE m = TERNARY_MODE::CLAMP) {
-  if (C10_UNLIKELY(
-          input1.numel() == 0 || input2.numel() == 0 || self.numel() == 0)) {
-    return;
-  }
-  c10::musa::MUSAGuard device_guard(self.device());
-  muHandle& h = GetMudnnHandle();
-  ::musa::dnn::Ternary top;
+namespace {
 
-  auto input1_mt = CreateMUTensor(input1);
-  auto input2_mt = CreateMUTensor(input2);
-  auto self_mt = CreateMUTensor(self);
-  // output should be contiguous, caller should be responsible for this
-  auto om_mt = CreateMUTensor(output);
-  SetTernary(top, m);
-  CHECK_MUDNN_STATUS(top.Run(h, om_mt, self_mt, input1_mt, input2_mt), "Run");
+Tensor ClampTensorImpl(
+    const Tensor& output,
+    const Tensor& self,
+    const c10::optional<Tensor>& min,
+    const c10::optional<Tensor>& max) {
+  const c10::musa::MUSAGuard device_guard(self.device());
+  TORCH_CHECK(
+      min.has_value() || max.has_value(),
+      "torch.clamp: either min, max or both tensors must be defined");
+  MusaTensorIterator iter;
+  iter.add_output(output);
+  iter.add_input(self);
+  if (min.has_value()) {
+    iter.add_input(*min);
+  }
+  if (max.has_value()) {
+    iter.add_input(*max);
+  }
+  TensorIteratorConfig config;
+  config.set_check_mem_overlap(true)
+      .promote_inputs_to_common_dtype(true)
+      .cast_common_dtype_to_outputs(true)
+      .enforce_safe_casting_to_output(true);
+  iter.build(config);
+  TORCH_CHECK(
+      !isComplexType(iter.common_dtype()),
+      "clamp is not supported for complex types");
+  if (iter.numel() != 0) {
+    if (iter.common_dtype() == ScalarType::Double) {
+      if (min.has_value() && max.has_value()) {
+        at::native::clamp_stub(iter.device_type(), iter);
+      } else if (min.has_value()) {
+        at::native::maximum_stub(iter.device_type(), iter);
+      } else {
+        at::native::minimum_stub(iter.device_type(), iter);
+      }
+    } else if (min.has_value() && max.has_value()) {
+      TernaryCall(iter, TERNARY_MODE::CLAMP, "clamp");
+    } else {
+      BinaryCall(
+          iter, min.has_value() ? BINARY_MODE::MAX : BINARY_MODE::MIN, "clamp");
+    }
+  }
+  iter.cast_outputs();
+  return iter.output();
 }
+
+} // namespace
 
 Tensor Clamp(
     const Tensor& self,
@@ -308,39 +328,16 @@ Tensor& ClampMaxTensorOut(
     const Tensor& self,
     const Tensor& max,
     Tensor& output) {
-  c10::musa::MUSAGuard device_guard(self.device());
-  // set output shape, must be consistent with self's sizes
-  if (!output.sizes().equals(self.sizes())) {
-    output.resize_(self.sizes());
-  }
-  if (!output.numel()) {
-    return output;
-  }
-
-  // if the min is not provided, call binary's minimum op
-  MinimumTensorOut(self, max, output);
+  ClampTensorImpl(output, self, c10::nullopt, max);
   return output;
 }
 
 Tensor ClampMaxTensor(const Tensor& self, const Tensor& max) {
-  c10::musa::MUSAGuard device_guard(self.device());
-  Tensor output = at::empty_like(
-      self,
-      c10::TensorOptions(self.suggest_memory_format())
-          .dtype(self.scalar_type()));
-
-  return MinimumTensorOut(self, max, output);
+  return ClampTensorImpl(Tensor(), self, c10::nullopt, max);
 }
 
 Tensor& ClampMaxTensor_(Tensor& self, const Tensor& max) {
-  c10::musa::MUSAGuard device_guard(self.device());
-  Tensor output = at::empty_like(
-      self,
-      c10::TensorOptions(self.suggest_memory_format())
-          .dtype(self.scalar_type()));
-  // if the min is not provided, call binary's minimum op
-  MinimumTensorOut(self, max, output);
-  self.copy_(output);
+  ClampTensorImpl(self, self, c10::nullopt, max);
   return self;
 }
 
@@ -348,39 +345,16 @@ Tensor& ClampMinTensorOut(
     const Tensor& self,
     const Tensor& min,
     Tensor& output) {
-  c10::musa::MUSAGuard device_guard(self.device());
-  // set output shape, must be consistent with self's sizes
-  if (!output.sizes().equals(self.sizes())) {
-    output.resize_(self.sizes());
-  }
-  if (!output.numel()) {
-    return output;
-  }
-
-  // if the min is not provided, call binary's minimum op
-  MaximumTensorOut(self, min, output);
+  ClampTensorImpl(output, self, min, c10::nullopt);
   return output;
 }
 
 Tensor ClampMinTensor(const Tensor& self, const Tensor& min) {
-  c10::musa::MUSAGuard device_guard(self.device());
-  Tensor output = at::empty_like(
-      self,
-      c10::TensorOptions(self.suggest_memory_format())
-          .dtype(self.scalar_type()));
-
-  return MaximumTensorOut(self, min, output);
+  return ClampTensorImpl(Tensor(), self, min, c10::nullopt);
 }
 
 Tensor& ClampMinTensor_(Tensor& self, const Tensor& min) {
-  c10::musa::MUSAGuard device_guard(self.device());
-  Tensor output = at::empty_like(
-      self,
-      c10::TensorOptions(self.suggest_memory_format())
-          .dtype(self.scalar_type()));
-  // if the min is not provided, call binary's minimum op
-  MaximumTensorOut(self, min, output);
-  self.copy_(output);
+  ClampTensorImpl(self, self, min, c10::nullopt);
   return self;
 }
 
@@ -389,64 +363,15 @@ Tensor& ClampTensorOut(
     const c10::optional<Tensor>& min,
     const c10::optional<Tensor>& max,
     Tensor& output) {
-  c10::musa::MUSAGuard device_guard(self.device());
-  const auto self_device = self.device();
-  const bool has_min = (min.has_value());
-  const bool has_max = (max.has_value());
-  TORCH_CHECK(
-      has_min || has_max,
-      "torch.clamp: either min, max or both tensors must be defined");
-  if (has_min) {
-    TORCH_CHECK(
-        min->device() == self_device,
-        "Device of min tensor of ClampTensor must be the same as self, "
-        "but now is ",
-        min->device());
-  }
-  if (has_max) {
-    TORCH_CHECK(
-        max->device() == self_device,
-        "Device of max tensor of ClampTensor must be the same as self, "
-        "but now is ",
-        max->device());
-  }
-  // set output shape, must be consistent with self's sizes
-  if (!output.sizes().equals(self.sizes())) {
-    output.resize_(self.sizes());
-  }
-  if (!output.numel()) {
-    return output;
-  }
-  if (!has_min) {
-    // if the min is not provided, call binary's minimum op
-    return MinimumTensorOut(self, max.value(), output);
-  }
-  if (!has_max) {
-    // if the max is not provided, call binary's maximum op
-    return MaximumTensorOut(self, min.value(), output);
-  }
-  if (min->numel() <= 1 && max->numel() <= 1) {
-    // if min and max only have one element, convert it to the scalar to
-    // process.
-    return ClampOut(self, min.value().item(), max.value().item(), output);
-  }
-  // TODO(@kang.chen): mudnn now only support the inputs of same dtypes.
-  Tensor min_ = min.value().to(self.scalar_type());
-  Tensor max_ = max.value().to(self.scalar_type());
-  ClampTensorCall(output, self, min_, max_);
+  ClampTensorImpl(output, self, min, max);
   return output;
 }
 
-at::Tensor& ClampTensor_(
+Tensor& ClampTensor_(
     Tensor& self,
     const c10::optional<Tensor>& min,
     const c10::optional<Tensor>& max) {
-  at::Tensor output = at::empty_like(
-      self, self.options().memory_format(self.suggest_memory_format()));
-
-  ClampTensorOut(self, min, max, output);
-
-  self.copy_(output);
+  ClampTensorImpl(self, self, min, max);
   return self;
 }
 
@@ -454,11 +379,7 @@ Tensor ClampTensor(
     const Tensor& self,
     const c10::optional<Tensor>& min,
     const c10::optional<Tensor>& max) {
-  at::Tensor output = at::empty_like(
-      self, self.options().memory_format(self.suggest_memory_format()));
-
-  ClampTensorOut(self, min, max, output);
-  return output;
+  return ClampTensorImpl(Tensor(), self, min, max);
 }
 
 } // namespace musa

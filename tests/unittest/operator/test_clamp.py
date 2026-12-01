@@ -339,14 +339,72 @@ def test_clamp_tensor_min_max_out(input_data, dtype, func):
     function(input_args, dtype, func)
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
-def test_clamp_tensor_different_dtypes(dtype):
+@pytest.mark.parametrize(
+    "shape,memory_format",
+    [
+        ((3, 4), torch.contiguous_format),
+        ((2, 3, 4, 4), torch.channels_last),
+        ((2, 3, 2, 4, 4), torch.channels_last_3d),
+    ],
+)
+@pytest.mark.parametrize("extra_dims", [1, 2])
+@pytest.mark.parametrize("bound_size", [1, 2])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "func,bound_names",
+    [
+        (torch.clamp_max, ("max",)),
+        (torch.clamp_min, ("min",)),
+        (torch.clamp, ("max",)),
+        (torch.clamp, ("min",)),
+        (torch.clamp, ("min", "max")),
+    ],
+)
+def test_clamp_higher_rank_bounds(
+    shape, memory_format, extra_dims, bound_size, dtype, func, bound_names
+):
+    inputs = torch.randn(shape, dtype=dtype).to(memory_format=memory_format)
+    bound_shape = (bound_size,) + (1,) * (len(shape) + extra_dims - 1)
+    lower = torch.randn(bound_shape, dtype=dtype)
+    upper = lower + 0.5
+    bounds = {name: lower if name == "min" else upper for name in bound_names}
+    expected = func(inputs, **bounds)
+    musa_inputs = inputs.to("musa")
+    musa_bounds = {name: bound.to("musa") for name, bound in bounds.items()}
+
+    result = func(musa_inputs, **musa_bounds)
+    torch.testing.assert_close(result.cpu(), expected)
+
+    for output in (
+        torch.empty(0, device="musa", dtype=dtype),
+        torch.empty_like(musa_inputs),
+        torch.empty(expected.shape, device="musa", dtype=dtype),
+        torch.empty((*expected.shape, 2), device="musa", dtype=dtype)[..., 0],
+    ):
+        result = func(musa_inputs, **musa_bounds, out=output)
+        assert result is output
+        torch.testing.assert_close(output.cpu(), expected)
+
+    with pytest.raises(RuntimeError):
+        getattr(musa_inputs, func.__name__ + "_")(**musa_bounds)
+    torch.testing.assert_close(musa_inputs.cpu(), inputs)
+    assert musa_inputs.stride() == inputs.stride()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("reverse", [False, True])
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+def test_clamp_tensor_mixed_dtype(dtype, reverse):
     input_data = {
         "input": torch.randn(3, 8),
         "min": -torch.ones(3, 8).to(dtype),
         "max": torch.ones(3, 8).to(dtype),
     }
+    if reverse:
+        input_data["input"] = input_data["input"].to(dtype)
+        input_data["min"] = input_data["min"].float()
+        input_data["max"] = input_data["max"].float()
 
     comparator = testing.DefaultComparator(abs_diff=1e-6, equal_nan=True)
     test = testing.OpTest(
