@@ -1,66 +1,59 @@
-"""Test MUSA stream behavior that does not require an active kernel."""
+"""Tests for MUSA stream synchronization."""
 
-# pylint: disable=missing-function-docstring
+import subprocess
+import sys
+import textwrap
 
-from torch_musa.core import stream as stream_module
-
-
-class _FakeEvent:
-    def __init__(self, completed=False):
-        self.completed = completed
-        self.recorded_stream = None
-
-    def query(self):
-        return self.completed
-
-    def record(self, stream):
-        self.recorded_stream = stream
+import pytest
+import torch
 
 
-class _FakeProducer:
-    def __init__(self, event):
-        self.event = event
+def test_pending_event_destroy_after_stream_wait():
+    """A pending event may be destroyed after a cross-stream wait."""
+    if not torch.musa.is_available():
+        pytest.skip("MUSA device is required")
 
-    def record_event(self):
-        return self.event
+    script = textwrap.dedent("""
+        import gc
 
+        import torch
+        import torch_musa
 
-class _FakeConsumer:
-    device_type = 1
-    device_index = 0
-    stream_id = 1
+        producer = torch.musa.Stream()
+        consumer = torch.musa.Stream()
 
-    def __init__(self):
-        self.waited_events = []
+        for _ in range(32):
+            with torch.musa.stream(producer):
+                torch_musa._sleep(20_000_000)
 
-    def wait_event(self, event):
-        self.waited_events.append(event)
+            event = torch.musa.Event()
+            event.record(producer)
+            consumer.wait_event(event)
+            del event
+            gc.collect()
 
+            with torch.musa.stream(consumer):
+                torch_musa._sleep(1)
+            consumer.synchronize()
 
-def test_wait_stream_event_lifetime(monkeypatch):
-    producer_event = _FakeEvent()
-    producer = _FakeProducer(producer_event)
-    consumer = _FakeConsumer()
-    completion_event = _FakeEvent()
-    monkeypatch.setattr(stream_module, "Event", lambda: completion_event)
+        for _ in range(32):
+            with torch.musa.stream(producer):
+                torch_musa._sleep(20_000_000)
 
-    key = stream_module._stream_wait_key(consumer)
-    stream_module._stream_wait_states.pop(key, None)
-    try:
-        stream_module.Stream.wait_stream(consumer, producer)
+            consumer.wait_stream(producer)
+            gc.collect()
 
-        state = stream_module._stream_wait_states[key]
-        assert consumer.waited_events == [producer_event]
-        assert completion_event.recorded_stream is consumer
-        assert len(state.events) == 1
-        assert state.events[0] is producer_event
+            with torch.musa.stream(consumer):
+                torch_musa._sleep(1)
+            consumer.synchronize()
 
-        completion_event.completed = True
-        next_producer_event = _FakeEvent()
-        stream_module.Stream.wait_stream(consumer, _FakeProducer(next_producer_event))
-
-        assert len(state.events) == 1
-        assert state.events[0] is next_producer_event
-        assert completion_event.recorded_stream is consumer
-    finally:
-        stream_module._stream_wait_states.pop(key, None)
+        torch.musa.synchronize()
+        """)
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr

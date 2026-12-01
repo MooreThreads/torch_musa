@@ -8,6 +8,7 @@
 
 #include "torch_musa/csrc/aten/utils/MUSADevice.h"
 #include "torch_musa/csrc/core/MUSACachingAllocator.h"
+#include "torch_musa/csrc/core/MUSAEventDeferredDestroy.h"
 #include "torch_musa/csrc/core/MUSAException.h"
 #include "torch_musa/csrc/core/MUSAFunctions.h"
 #include "torch_musa/csrc/core/MUSAStream.h"
@@ -135,16 +136,12 @@ struct MUSAGuardImpl final : public c10::impl::DeviceGuardImplInterface {
       return;
     }
     auto musa_event = static_cast<musaEvent_t>(event);
-    DeviceIndex orig_device{-1};
-    TORCH_MUSA_CHECK_WARN(GetDevice(&orig_device));
-    TORCH_MUSA_CHECK_WARN(SetDevice(device_index));
     const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
     if (C10_UNLIKELY(interp)) {
       (*interp)->trace_gpu_event_deletion(
           kMUSA, reinterpret_cast<uintptr_t>(musa_event));
     }
-    TORCH_MUSA_CHECK_WARN(musaEventDestroy(musa_event));
-    TORCH_MUSA_CHECK_WARN(SetDevice(orig_device));
+    at::musa::detail::deferDestroyMUSAEvent(musa_event, device_index);
   }
 
   void block(void* event, const Stream& stream) const override {

@@ -8,6 +8,7 @@
 
 #include <c10/core/impl/GPUTrace.h>
 
+#include "torch_musa/csrc/core/MUSAEventDeferredDestroy.h"
 #include "torch_musa/csrc/core/MUSAGuard.h"
 #include "torch_musa/csrc/core/MUSAStream.h"
 
@@ -48,21 +49,14 @@ struct MUSAEvent {
     is_created_ = true;
   }
 
-  // Note: event destruction done on creating device to avoid creating a
-  // MUSA context on other devices.
   ~MUSAEvent() {
-    try {
-      if (is_created_) {
-        const MUSAGuard guard(device_index_);
-        const c10::impl::PyInterpreter* interp =
-            c10::impl::GPUTrace::get_trace();
-        if (C10_UNLIKELY(interp)) {
-          (*interp)->trace_gpu_event_deletion(
-              kMUSA, reinterpret_cast<uintptr_t>(event_));
-        }
-        C10_MUSA_CHECK(musaEventDestroy(event_));
+    if (is_created_) {
+      const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
+      if (C10_UNLIKELY(interp)) {
+        (*interp)->trace_gpu_event_deletion(
+            kMUSA, reinterpret_cast<uintptr_t>(event_));
       }
-    } catch (...) {
+      detail::deferDestroyMUSAEvent(event_, device_index_);
     }
   }
 
