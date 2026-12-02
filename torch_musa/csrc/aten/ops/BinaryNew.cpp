@@ -405,7 +405,7 @@ void FModImpl(MusaTensorIterator& iter, const std::string& op_name) {
   }
 }
 
-#define FOPS_TPL(F_NAME, M_NAME)                                               \
+#define FOPS_TPL(F_NAME, M_NAME, STUB)                                         \
   void F##F_NAME##Meta(                                                        \
       MusaTensorIterator& iter,                                                \
       const Tensor& out,                                                       \
@@ -417,7 +417,9 @@ void FModImpl(MusaTensorIterator& iter, const std::string& op_name) {
     iter.build(config);                                                        \
   }                                                                            \
   void F##F_NAME##Impl(MusaTensorIterator& iter, const std::string& op_name) { \
-    if (iter.is_cpu_scalar(1)) {                                               \
+    if (isFloatingType(iter.common_dtype())) {                                 \
+      native::STUB(iter.device_type(), iter);                                  \
+    } else if (iter.is_cpu_scalar(1)) {                                        \
       const auto unary_alpha = iter.input(0).item();                           \
       UnaryAlphaCall(iter, unary_alpha, UNARY_MODE::M_NAME, op_name);          \
     } else if (iter.is_cpu_scalar(2)) {                                        \
@@ -428,8 +430,8 @@ void FModImpl(MusaTensorIterator& iter, const std::string& op_name) {
     }                                                                          \
   }
 
-FOPS_TPL(Min, MIN)
-FOPS_TPL(Max, MAX)
+FOPS_TPL(Min, MIN, fmin_stub)
+FOPS_TPL(Max, MAX, fmax_stub)
 
 #undef FOPS_TPL
 
