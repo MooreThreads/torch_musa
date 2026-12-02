@@ -37,6 +37,8 @@
 #include <ATen/ops/empty_like.h>
 #include <torch/library.h>
 
+#include <cmath>
+#include <limits>
 #include <tuple>
 
 #include "torch_musa/csrc/aten/mudnn/Reduce.h"
@@ -181,9 +183,12 @@ void CallVarStdMode(
     out.fill_(std::numeric_limits<double>::quiet_NaN());
     return;
   }
-  const auto correction = correction_opt.value_or(1).toInt();
+  const auto correction = correction_opt.value_or(1).toDouble();
+  const bool fits_mudnn = correction >= std::numeric_limits<int>::min() &&
+      correction <= std::numeric_limits<int>::max() &&
+      std::trunc(correction) == correction;
 
-  if (self.scalar_type() == ScalarType::Double) {
+  if (self.scalar_type() == ScalarType::Double || !fits_mudnn) {
     auto iter = at::native::make_reduction(
         mode == Mode::STD ? "std" : "var",
         out,
@@ -203,7 +208,8 @@ void CallVarStdMode(
   std::vector<int> dims(dims_vec.data(), dims_vec.data() + dims_vec.size());
   muHandle& h = GetMudnnHandle();
   ::musa::dnn::Reduce r;
-  SetReduceCorrection(r, mode, dims.size(), dims.data(), correction);
+  SetReduceCorrection(
+      r, mode, dims.size(), dims.data(), static_cast<int>(correction));
   CHECK_MUDNN_STATUS(r.Run(h, out_m, in_m, InternalMemAlloc), "Run");
 }
 
