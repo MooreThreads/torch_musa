@@ -166,6 +166,23 @@ def test_var(input_data, dtype):
 
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.var, torch.std])
+@pytest.mark.parametrize("dtype", testing.get_float_types() + [torch.double])
+@pytest.mark.parametrize("correction", [-0.7, 1.3, 3, -(2**31) - 1])
+@pytest.mark.parametrize("dim", [None, (1, -1)])
+def test_var_std_fractional_correction(func, dtype, correction, dim):
+    cpu = torch.arange(1, 9, dtype=dtype).reshape(2, 2, 2).transpose(1, 2)
+    musa = cpu.musa()
+    expected = func(cpu, dim=dim, correction=correction, keepdim=True)
+    result = func(musa, dim=dim, correction=correction, keepdim=True)
+    torch.testing.assert_close(result.cpu(), expected)
+
+    out = torch.empty_like(result)
+    assert func(musa, dim=dim, correction=correction, keepdim=True, out=out) is out
+    torch.testing.assert_close(out.cpu(), expected)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("input_data", input_data)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_amax(input_data, dtype):
