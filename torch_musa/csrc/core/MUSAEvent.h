@@ -8,9 +8,9 @@
 
 #include <c10/core/impl/GPUTrace.h>
 
-#include "torch_musa/csrc/core/MUSAEventDeferredDestroy.h"
 #include "torch_musa/csrc/core/MUSAGuard.h"
 #include "torch_musa/csrc/core/MUSAStream.h"
+#include "torch_musa/csrc/core/ReusableEvent.h"
 
 #define musaEventExternal 0x08
 
@@ -50,13 +50,17 @@ struct MUSAEvent {
   }
 
   ~MUSAEvent() {
-    if (is_created_) {
-      const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
-      if (C10_UNLIKELY(interp)) {
-        (*interp)->trace_gpu_event_deletion(
-            kMUSA, reinterpret_cast<uintptr_t>(event_));
+    try {
+      if (is_created_) {
+        const c10::impl::PyInterpreter* interp =
+            c10::impl::GPUTrace::get_trace();
+        if (C10_UNLIKELY(interp)) {
+          (*interp)->trace_gpu_event_deletion(
+              kMUSA, reinterpret_cast<uintptr_t>(event_));
+        }
+        detail::releaseEvent(event_, device_index_);
       }
-      detail::deferDestroyMUSAEvent(event_, device_index_);
+    } catch (...) {
     }
   }
 
@@ -132,7 +136,12 @@ struct MUSAEvent {
   // Note: musaEventRecord must be called on the same device as the event.
   void record(const MUSAStream& stream) {
     if (!is_created_) {
-      createEvent(stream.device_index());
+      // Publish a reused handle only after its first new record succeeds.
+      MUSAEvent first(flags_);
+      first.createEvent(stream.device_index(), /*for_record=*/true);
+      first.record(stream);
+      *this = std::move(first);
+      return;
     }
 
     TORCH_CHECK(
@@ -230,12 +239,17 @@ struct MUSAEvent {
   DeviceIndex device_index_ = -1;
   musaEvent_t event_{};
 
-  void createEvent(DeviceIndex device_index) {
+  void createEvent(DeviceIndex device_index, bool for_record = false) {
     external_ = (flags_ & musaEventExternal) != 0;
     flags_ &= ~musaEventExternal;
     device_index_ = device_index;
     const MUSAGuard guard(device_index_);
-    C10_MUSA_CHECK(musaEventCreateWithFlags(&event_, flags_));
+    if (for_record && !external_ && !(flags_ & musaEventInterprocess)) {
+      C10_MUSA_CHECK(
+          detail::acquireEventForRecord(&event_, device_index_, flags_));
+    } else {
+      C10_MUSA_CHECK(musaEventCreateWithFlags(&event_, flags_));
+    }
     const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
     if (C10_UNLIKELY(interp)) {
       (*interp)->trace_gpu_event_creation(
@@ -248,6 +262,7 @@ struct MUSAEvent {
     std::swap(flags_, other.flags_);
     std::swap(is_created_, other.is_created_);
     std::swap(was_recorded_, other.was_recorded_);
+    std::swap(external_, other.external_);
     std::swap(device_index_, other.device_index_);
     std::swap(event_, other.event_);
   }

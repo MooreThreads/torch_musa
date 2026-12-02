@@ -8,10 +8,10 @@
 
 #include "torch_musa/csrc/aten/utils/MUSADevice.h"
 #include "torch_musa/csrc/core/MUSACachingAllocator.h"
-#include "torch_musa/csrc/core/MUSAEventDeferredDestroy.h"
 #include "torch_musa/csrc/core/MUSAException.h"
 #include "torch_musa/csrc/core/MUSAFunctions.h"
 #include "torch_musa/csrc/core/MUSAStream.h"
+#include "torch_musa/csrc/core/ReusableEvent.h"
 
 namespace c10::musa::impl {
 
@@ -109,7 +109,10 @@ struct MUSAGuardImpl final : public c10::impl::DeviceGuardImplInterface {
     return musa_stream.is_capturing();
   }
 
-  void createEvent(musaEvent_t* musa_event, const EventFlag flag) const {
+  void createEvent(
+      musaEvent_t* musa_event,
+      DeviceIndex device,
+      const EventFlag flag) const {
     auto musa_flag = musaEventDefault;
     switch (flag) {
       case EventFlag::PYTORCH_DEFAULT:
@@ -122,11 +125,12 @@ struct MUSAGuardImpl final : public c10::impl::DeviceGuardImplInterface {
         TORCH_CHECK(false, "MUSA event received unknown flag");
     }
 
-    C10_MUSA_CHECK(musaEventCreateWithFlags(musa_event, musa_flag));
+    C10_MUSA_CHECK(
+        at::musa::detail::acquireEventForRecord(musa_event, device, musa_flag));
     const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
     if (C10_UNLIKELY(interp)) {
       (*interp)->trace_gpu_event_creation(
-          kMUSA, reinterpret_cast<uintptr_t>(musa_event));
+          kMUSA, reinterpret_cast<uintptr_t>(*musa_event));
     }
   }
 
@@ -141,7 +145,7 @@ struct MUSAGuardImpl final : public c10::impl::DeviceGuardImplInterface {
       (*interp)->trace_gpu_event_deletion(
           kMUSA, reinterpret_cast<uintptr_t>(musa_event));
     }
-    at::musa::detail::deferDestroyMUSAEvent(musa_event, device_index);
+    at::musa::detail::releaseEvent(musa_event, device_index);
   }
 
   void block(void* event, const Stream& stream) const override {
@@ -200,9 +204,16 @@ struct MUSAGuardImpl final : public c10::impl::DeviceGuardImplInterface {
 
     // Creates the event (lazily)
     if (!musa_event) {
-      createEvent(&musa_event, flag);
+      createEvent(&musa_event, stream.device_index(), flag);
     }
-    C10_MUSA_CHECK(musaEventRecord(musa_event, musa_stream));
+    const auto status = musaEventRecord(musa_event, musa_stream);
+    if (C10_UNLIKELY(status != musaSuccess)) {
+      if (!*event) {
+        destroyEvent(musa_event, stream.device_index());
+      }
+      setDevice(orig_device);
+      C10_MUSA_CHECK(status);
+    }
     // Makes the void* point to the (possibly just allocated) MUSA event
     *event = musa_event;
     const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
