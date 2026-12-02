@@ -30,7 +30,8 @@ __global__ void BucketizeKernel(
     while (start_bd < end_bd) {
       mid_bd = start_bd + ((end_bd - start_bd) >> 1);
       mid_val = bd_ptr[mid_bd];
-      if (right ? (mid_val <= in_val) : (mid_val < in_val)) {
+      // Match PyTorch's search: a NaN input advances toward the end.
+      if (right ? !(mid_val > in_val) : !(mid_val >= in_val)) {
         start_bd = mid_bd + 1;
       } else {
         end_bd = mid_bd;
@@ -67,7 +68,7 @@ __global__ void BucketizeSmallBDKernel(
     while (start_bd < end_bd) {
       mid_bd = start_bd + ((end_bd - start_bd) >> 1);
       mid_val = shared_bd[mid_bd];
-      if (right ? (mid_val <= in_val) : (mid_val < in_val)) {
+      if (right ? !(mid_val > in_val) : !(mid_val >= in_val)) {
         start_bd = mid_bd + 1;
       } else {
         end_bd = mid_bd;
