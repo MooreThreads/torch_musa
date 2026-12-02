@@ -47,3 +47,31 @@ def test_bucketize_scalar(input_data, dtype, right):
     test.check_result()
     test.check_grad_fn()
     test.check_out_ops()
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("boundary_count", [4, 512, 513])
+@pytest.mark.parametrize("right", rights)
+@pytest.mark.parametrize("out_int32", [False, True])
+def test_bucketize_nan(boundary_count, right, out_int32):
+    boundaries = torch.arange(boundary_count, dtype=torch.float32)
+    values = torch.tensor(
+        [float("nan"), 0.0, 1.5, float("nan"), boundary_count - 1],
+        dtype=torch.float32,
+    )
+    expected = torch.bucketize(values, boundaries, right=right, out_int32=out_int32)
+    assert expected[0].item() == boundary_count
+
+    musa_values = values.musa()
+    musa_boundaries = boundaries.musa()
+    result = torch.bucketize(
+        musa_values, musa_boundaries, right=right, out_int32=out_int32
+    )
+    assert result.dtype == expected.dtype
+    assert torch.equal(result.cpu(), expected)
+
+    out = torch.empty_like(result)
+    torch.bucketize(
+        musa_values, musa_boundaries, right=right, out_int32=out_int32, out=out
+    )
+    assert torch.equal(out.cpu(), expected)
