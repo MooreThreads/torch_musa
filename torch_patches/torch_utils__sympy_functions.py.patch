@@ -1,0 +1,19 @@
+diff --git a/torch/utils/_sympy/functions.py b/torch/utils/_sympy/functions.py
+index 20cc3e1..bec1e4c 100644
+--- a/torch/utils/_sympy/functions.py
++++ b/torch/utils/_sympy/functions.py
+@@ -1400,6 +1400,14 @@ class Identity(sympy.Function):
+         # Delegate comparability to the wrapped argument.
+         return bool(self.args[0].is_comparable)
+ 
++    @classmethod
++    # TODO: This is a temporary workaround to make Identity compatible with SymPy's simplify().
++    # Remove this patch in PyTorch 2.15.
++    def eval(cls, arg: sympy.Expr) -> sympy.Expr | None:
++        if arg.is_Number and arg.is_comparable:
++            return arg
++        return None
++
+     def _eval_expand_identity(self, **hints):
+         # Removes the identity op.
+         return self.args[0]
