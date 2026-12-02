@@ -1475,6 +1475,48 @@ def test_binary_fmin_fmax_float(shape, io_types):
             assert_detail(m_cpu_o, m_musa_o)
 
 
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.fmin, torch.fmax])
+@pytest.mark.parametrize("dtype", testing.get_float_types() + [torch.float64])
+def test_binary_fmin_fmax_nan(func, dtype):
+    nan = float("nan")
+    lhs = torch.tensor([nan, 3.0, nan, 1.0], dtype=dtype)
+    rhs = torch.tensor([3.0, nan, nan, 2.0], dtype=dtype)
+    musa_lhs, musa_rhs = lhs.musa(), rhs.musa()
+    expected = func(lhs, rhs)
+    result = func(musa_lhs, musa_rhs)
+    torch.testing.assert_close(result.cpu(), expected, equal_nan=True)
+
+    out_dtype = torch.float32 if dtype in (torch.float16, torch.bfloat16) else dtype
+    out = torch.empty_like(result, dtype=out_dtype)
+    assert func(musa_lhs, musa_rhs, out=out) is out
+    torch.testing.assert_close(out.cpu(), expected.to(out_dtype), equal_nan=True)
+
+    for scalar_value in (nan, 3.0):
+        scalar = torch.tensor(scalar_value, dtype=dtype)
+        torch.testing.assert_close(
+            func(scalar, musa_lhs).cpu(), func(scalar, lhs), equal_nan=True
+        )
+        torch.testing.assert_close(
+            func(musa_lhs, scalar).cpu(), func(lhs, scalar), equal_nan=True
+        )
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.fmin, torch.fmax])
+def test_binary_fmin_fmax_nan_mixed_dtype(func):
+    nan = float("nan")
+    lhs = torch.tensor([[nan], [1.0]], dtype=torch.float16)
+    rhs = torch.tensor([[3.0, nan, 2.0]], dtype=torch.float32)
+    expected = func(lhs, rhs)
+    musa_lhs, musa_rhs = lhs.musa(), rhs.musa()
+    torch.testing.assert_close(func(musa_lhs, musa_rhs).cpu(), expected, equal_nan=True)
+
+    out = torch.empty(3, 2, device=musa_lhs.device, dtype=expected.dtype).t()
+    assert func(musa_lhs, musa_rhs, out=out) is out
+    torch.testing.assert_close(out.cpu(), expected, equal_nan=True)
+
+
 input_datas = [
     {"input": torch.tensor(random.uniform(-10, 10)), "other": torch.randn(30, 30)},
     {"input": torch.randn(30), "other": torch.tensor(random.uniform(-10, 10))},
