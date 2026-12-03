@@ -37,10 +37,7 @@ def _init_inductor_backend_registration():
     from ._aten_fallback import _make_torch_musa_aten_fallback
     from torch._inductor.codegen.common import register_backend_for_device
     from torch._inductor.codegen.cpp_wrapper_gpu import CppWrapperGpu
-    from .codegen.wrapper import (  # avoid circular import
-        _apply_wrapper_codegen_patch,
-        MUSATritonWrapperCodeGen,
-    )
+    from .codegen.wrapper import MUSAPythonWrapperCodegen  # avoid circular import
     from .codegen.triton import MUSATritonScheduling, _apply_codegen_triton_patch
     from .lowering import _apply_lowering_patch
     from .runtime.triton_heuristics import _apply_triton_heuristics_patches
@@ -61,12 +58,11 @@ def _init_inductor_backend_registration():
 
     # Register triton MUSA backend in TorchInductor
     register_backend_for_device(
-        "musa", MUSATritonScheduling, MUSATritonWrapperCodeGen, CppWrapperGpu
+        "musa", MUSATritonScheduling, MUSAPythonWrapperCodegen, CppWrapperGpu
     )
 
     # apply patches
     _apply_codegen_triton_patch()
-    _apply_wrapper_codegen_patch()
     _apply_lowering_patch()
     _apply_template_heuristics_patches()
     _apply_triton_heuristics_patches()

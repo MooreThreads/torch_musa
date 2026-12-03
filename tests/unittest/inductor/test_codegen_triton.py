@@ -1,10 +1,11 @@
 """Test CodegenTriton"""
 
-# pylint: disable=missing-function-docstring, unused-import
+# pylint: disable=missing-function-docstring, unused-import, import-outside-toplevel
 import sys
 import subprocess
 import pytest
 import torch
+from torch._inductor import config as inductor_config
 from torch._inductor.codecache import PyCodeCache
 from torch.testing._internal.common_utils import (
     TestCase as TorchTestCase,
@@ -12,7 +13,7 @@ from torch.testing._internal.common_utils import (
     parametrize,
     subtest,
 )
-from torch._inductor.utils import fresh_inductor_cache
+from torch._inductor.utils import fresh_inductor_cache, run_and_get_code
 import torch_musa
 from torch_musa.testing.base_test_tool import _HAS_TRITON
 
@@ -60,6 +61,49 @@ class TestCodegenTriton(TorchTestCase):
             ).decode()
 
             self.assertTrue(len(bench_output) > 0)
+
+    @inductor_config.patch("allow_buffer_reuse", True)
+    def test_triton_input_buffer_reuse(self):
+        """Reuse Triton kernel buffers while keeping the required allocations."""
+        from torch.testing._internal.triton_utils import mul2_kernel
+
+        def _mul2(x):
+            y = torch.empty_like(x)
+            mul2_kernel[(10,)](
+                in_ptr0=x,
+                out_ptr=y,
+                n_elements=x.numel(),
+                BLOCK_SIZE=1,
+            )
+            return y
+
+        @torch.compile
+        def f(x):
+            for _ in range(4):
+                # The output of one kernel is the input to the next kernel, but
+                # at some point we should reuse buffers not allocate new ones.
+                x = _mul2(x)
+            return x + 1
+
+        x = torch.randn(10, device="musa", dtype=torch.float32)
+        eager_out = f(x)
+        compiled_out, (code,) = run_and_get_code(torch.compile(f), x)
+        self.assertEqual(compiled_out, eager_out)
+
+        # Check that we're allocating the minimal # of buffers.
+        if inductor_config.cpp_wrapper:
+            num_bufs_allocated = code.count("aoti_torch_empty_strided(")
+        else:
+            num_bufs_allocated = code.count(
+                f" = empty_strided((10, ), (1, ), device='{x.device.type}', dtype=torch.float32)"
+            )
+        self.assertEqual(num_bufs_allocated, 2)
+
+        # Check we're reusing buffers if not allocating.
+        num_bufs_reused = code.count(
+            "// reuse" if inductor_config.cpp_wrapper else "# reuse"
+        )
+        self.assertEqual(num_bufs_reused, 3)
 
     def test_sqrt_match_eager(self):
         def _sqrt(x):

@@ -1,8 +1,25 @@
 diff --git a/torch/_inductor/codegen/wrapper.py b/torch/_inductor/codegen/wrapper.py
-index 152120c..02c1cfd 100644
 --- a/torch/_inductor/codegen/wrapper.py
 +++ b/torch/_inductor/codegen/wrapper.py
-@@ -2758,7 +2758,7 @@ class PythonWrapperCodegen(CodeGen):
+@@ -1464,7 +1464,8 @@ class PythonWrapperCodegen(CodeGen):
+             self.header.writeline("import os")
+             self.header.writeline(
+                 "triton.set_allocator(lambda size, align, stream: "
+-                "torch.empty(size, dtype=torch.uint8, device='cuda'))"
++                "torch.empty(size, dtype=torch.uint8, "
++                "device=triton.runtime.driver.active.get_active_torch_device()))"
+             )
+             output_dir = config.triton.proton_output_dir or os.path.join(
+                 get_debug_dir(), "proton"
+@@ -1509,6 +1510,7 @@ class PythonWrapperCodegen(CodeGen):
+                 import torch
+                 from math import inf, nan
++                from torch import empty_strided
+                 from torch._dynamo.testing import rand_strided
+                 from torch._dynamo.utils import preserve_rng_state
+                 from torch._inductor.select_algorithm import AlgorithmSelectorCache
+                 from {async_compile.__name__} import AsyncCompile
+@@ -2758,7 +2760,7 @@ class PythonWrapperCodegen(CodeGen):
                  elif isinstance(value, ir.GeneratorState):
                      add_expr_input(
                          name,
