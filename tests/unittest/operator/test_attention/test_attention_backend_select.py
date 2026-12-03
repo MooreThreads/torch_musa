@@ -1,6 +1,7 @@
 # pylint: disable=missing-module-docstring,missing-function-docstring
 import pytest
 import torch
+import torch.nn.functional as F
 from torch._subclasses.fake_tensor import FakeTensorMode
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -60,3 +61,33 @@ def test_sdpa_data_dependent_batch_backend(shared_batch):
             musa_dispatch, query, key, value
         )
         assert backend == expected.value
+
+
+@pytest.mark.parametrize("dynamic_dim,shared_dim", [(0, False), (1, False), (1, True)])
+def test_sdpa_export_data_dependent_shapes(dynamic_dim, shared_dim):
+    class Attention(torch.nn.Module):
+        def forward(self, query, key, value, selector):
+            indices = selector.nonzero().flatten()
+            query = query.index_select(dynamic_dim, indices)
+            if shared_dim:
+                key = key.index_select(dynamic_dim, indices)
+                value = value.index_select(dynamic_dim, indices)
+            return F.scaled_dot_product_attention(query, key, value)
+
+    inputs = tuple(
+        torch.randn(shape, device="musa", dtype=torch.float16)
+        for shape in ((4, 4, 5, 32), (4, 4, 7, 32), (4, 4, 7, 32))
+    )
+    positions = torch.arange(4, device="musa")
+    full = positions < 4
+    selector = positions < (2 if shared_dim else 1)
+    attention = Attention()
+    with sdpa_kernel([SDPBackend.MATH, SDPBackend.FLASH_ATTENTION]):
+        exported = torch.export.export(attention, (*inputs, full)).module()
+        for mask in (full, selector):
+            torch.testing.assert_close(
+                exported(*inputs, mask), attention(*inputs, mask)
+            )
+        if not shared_dim:
+            with pytest.raises(RuntimeError, match="Runtime assertion failed"):
+                exported(*inputs, positions < 2)
