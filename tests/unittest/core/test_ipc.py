@@ -35,6 +35,7 @@ def _consume_expandable_tensors(tensor_q):
 
 @spawn_isolated_test
 @testing.skip_if_musa_unavailable
+@testing.skip_on_edge_platform
 @pytest.mark.parametrize(
     "start_method,numel,count",
     [

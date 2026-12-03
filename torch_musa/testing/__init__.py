@@ -1,4 +1,5 @@
 """Python utility functions for musa testing"""
+
 import os
 import torch
 
@@ -17,6 +18,7 @@ from .base_test_tool import (
     get_all_types,
     skip_if_musa_unavailable,
     skip_if_not_multiple_musa_device,
+    skip_on_edge_platform,
     MULTIGPU_AVAILABLE,
     test_on_nonzero_card_if_multiple_musa_device,
     gen_ip_port,
