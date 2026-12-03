@@ -8,6 +8,7 @@ from contextlib import ExitStack, nullcontext
 import random
 import copy
 import inspect
+import subprocess
 from typing import Callable
 from functools import wraps
 import platform
@@ -51,6 +52,40 @@ def skip_on_cpu_arch(arch: str = "aarch64", reason: str = None):
     reason = reason or f"Limited support on {current_arch}"
 
     return pytest.mark.skipif(skip, reason=reason)
+
+
+def skip_on_edge_platform(func=None, *, reason: str = None):
+    """Skip tests when the BIOS vendor identifies an edge platform.
+
+    Supports ``@skip_on_edge_platform`` and ``@skip_on_edge_platform(reason=...)``.
+    If ``dmidecode`` is missing, fails or times out, the test remains enabled.
+    """
+    if func is not None and not callable(func):
+        raise TypeError(
+            "skip_on_edge_platform requires a callable or keyword reason=..."
+        )
+
+    try:
+        bios_vendor = (
+            subprocess.check_output(
+                ["dmidecode", "-s", "bios-vendor"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            )
+            .strip()
+            .casefold()
+        )
+    except (OSError, subprocess.SubprocessError):
+        bios_vendor = ""
+
+    mark = pytest.mark.skipif(
+        bios_vendor in ("aibook", "u-boot"),
+        reason=reason or f"Skip test on edge platform of {bios_vendor}",
+    )
+    if func is None:
+        return mark
+    return mark(func)
 
 
 def test_on_nonzero_card_if_multiple_musa_device(musa_device: int):
