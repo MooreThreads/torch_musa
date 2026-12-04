@@ -74,6 +74,66 @@ def test_softmax_functional(func, input_type, shape, dim):
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("func", [torch.softmax, torch.log_softmax])
+@pytest.mark.parametrize(
+    "shape, dim", [((), 0), ((4, 0), -1), ((3, 5, 7), 1), ((3, 2049), -1)]
+)
+def test_softmax_fp64(func, shape, dim):
+    cpu_input = (torch.randn(shape, dtype=torch.float64) + 1000).requires_grad_()
+    grad = torch.randn_like(cpu_input)
+    musa_input = cpu_input.detach().to("musa").requires_grad_()
+    expected = func(cpu_input, dim=dim)
+    actual = func(musa_input, dim=dim)
+    expected.backward(grad)
+    actual.backward(grad.to("musa"))
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-12, atol=1e-14)
+    torch.testing.assert_close(
+        musa_input.grad.cpu(), cpu_input.grad, rtol=1e-12, atol=1e-14
+    )
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.softmax, torch.log_softmax])
+@pytest.mark.parametrize("negative_view", [False, True])
+@pytest.mark.parametrize("use_aten_out", [False, True])
+def test_softmax_fp64_strided_out(func, negative_view, use_aten_out):
+    data = torch.randn(5, 7, dtype=torch.float64)
+    grad = torch.randn_like(data)
+    cpu_input = data.T
+    cpu_grad = grad.T
+    musa_input = data.to("musa").T
+    musa_grad = grad.to("musa").T
+    out = torch.empty_strided(
+        musa_input.shape, (1, 14), device="musa", dtype=data.dtype
+    )
+    grad_input = torch.empty_strided(
+        musa_input.shape, (1, 14), device="musa", dtype=data.dtype
+    )
+    if negative_view:
+        cpu_input = torch._neg_view(cpu_input)
+        cpu_grad = torch._neg_view(cpu_grad)
+        musa_input = torch._neg_view(musa_input)
+        musa_grad = torch._neg_view(musa_grad)
+        out = torch._neg_view(out)
+        grad_input = torch._neg_view(grad_input)
+    expected = func(cpu_input.requires_grad_(), dim=-1)
+    expected.backward(cpu_grad)
+    aten_func = getattr(torch.ops.aten, f"_{func.__name__}")
+    if use_aten_out:
+        assert aten_func.out(musa_input, -1, False, out=out) is out
+    else:
+        assert func(musa_input, dim=-1, out=out) is out
+    backward = getattr(torch.ops.aten, f"_{func.__name__}_backward_data")
+    backward_kwargs = (
+        {"out": grad_input} if func == torch.log_softmax else {"grad_input": grad_input}
+    )
+    assert backward.out(musa_grad, out, -1, data.dtype, **backward_kwargs) is grad_input
+    assert out.stride() == grad_input.stride() == (1, 14)
+    torch.testing.assert_close(out.cpu(), expected, rtol=1e-12, atol=1e-14)
+    torch.testing.assert_close(grad_input.cpu(), cpu_input.grad, rtol=1e-12, atol=1e-14)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.softmax, torch.log_softmax])
 @pytest.mark.parametrize("shape, dim", [((8, 1, 2, 102), -1), ((8, 0, 2, 102), 1)])
 @pytest.mark.parametrize("out_layout", ["resize", "strided", "singleton_stride"])
 def test_softmax_out(func, shape, dim, out_layout):

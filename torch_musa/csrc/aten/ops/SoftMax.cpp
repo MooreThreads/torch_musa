@@ -7,6 +7,7 @@
 #include <torch/library.h>
 
 #include "torch_musa/csrc/aten/mudnn/Softmax.h"
+#include "torch_musa/csrc/aten/ops/SoftmaxKernel.h"
 #include "torch_musa/csrc/aten/ops/TensorFactory.h"
 #include "torch_musa/csrc/aten/utils/MudnnUtils.h"
 #include "torch_musa/csrc/aten/utils/Utils.h"
@@ -18,6 +19,21 @@ namespace musa {
 using SOFTMAX_MODE = ::musa::dnn::Softmax::Mode;
 
 const char* H2FMsg = "softmax with half to float conversion is not supported!";
+const char* HalfConversionMsg = "conversion is supported for Half type only";
+
+void CheckSoftmaxBackwardDtype(
+    ScalarType grad_dtype,
+    ScalarType output_dtype,
+    ScalarType input_dtype) {
+  TORCH_CHECK(
+      grad_dtype == output_dtype,
+      "expected grad_output and output types to match");
+  TORCH_CHECK(
+      grad_dtype == input_dtype ||
+          (grad_dtype == at::kFloat && input_dtype == at::kHalf),
+      "expected input and grad types to match, or input to be at::Half "
+      "and grad to be at::Float");
+}
 
 void SoftMaxCall(
     const Tensor& output,
@@ -96,6 +112,12 @@ TORCH_IMPL_FUNC(SoftmaxOutBwd)
  int64_t dim,
  ScalarType input_dtype,
  const Tensor& grad_input) {
+  CheckSoftmaxBackwardDtype(
+      grad_output.scalar_type(), output.scalar_type(), input_dtype);
+  if (grad_output.scalar_type() == kDouble) {
+    SoftmaxBackwardDoubleOut(grad_output, output, dim, grad_input);
+    return;
+  }
   SoftmaxBwdInternal(
       grad_output,
       output,
@@ -112,6 +134,12 @@ TORCH_IMPL_FUNC(LogSoftmaxDataOutBwd)
  int64_t dim,
  ScalarType input_dtype,
  const Tensor& out) {
+  CheckSoftmaxBackwardDtype(
+      grad_output.scalar_type(), output.scalar_type(), input_dtype);
+  if (grad_output.scalar_type() == kDouble) {
+    LogSoftmaxBackwardDoubleOut(grad_output, output, dim, out);
+    return;
+  }
   SoftmaxBwdInternal(
       grad_output,
       output,
@@ -127,6 +155,11 @@ TORCH_IMPL_FUNC(SoftmaxOut)
  const int64_t dim,
  const bool half_to_float,
  const Tensor& output) {
+  if (self.scalar_type() == kDouble) {
+    TORCH_CHECK(!half_to_float, HalfConversionMsg);
+    SoftmaxDoubleOut(self, dim, output);
+    return;
+  }
   SoftmaxImpl(self, dim, half_to_float, SOFTMAX_MODE::SOFTMAX, output);
 }
 
@@ -135,6 +168,11 @@ TORCH_IMPL_FUNC(LogSoftmaxOut)
  const int64_t dim,
  const bool half_to_float,
  const Tensor& output) {
+  if (self.scalar_type() == kDouble) {
+    TORCH_CHECK(!half_to_float, HalfConversionMsg);
+    LogSoftmaxDoubleOut(self, dim, output);
+    return;
+  }
   SoftmaxImpl(self, dim, half_to_float, SOFTMAX_MODE::LOGSOFTMAX, output);
 }
 

@@ -104,6 +104,7 @@ mudnnStatus_t muTensor::SetQuantizationInfo(const float scale) {
 
 mudnnStatus_t muTensor::SetNdInfo(int64_t ndim, const int64_t* dims) {
   TORCH_INTERNAL_ASSERT(static_cast<bool>(meta_));
+  CheckTensorRank(ndim);
   meta_->ndim_ = static_cast<int>(ndim);
   for (SizeType i = 0; i < meta_->ndim_; ++i) {
     meta_->dims_[i] = static_cast<SizeType>(dims[i]);
@@ -125,6 +126,7 @@ mudnnStatus_t muTensor::SetNdInfo(
     const int64_t* dims,
     const int64_t* strides) {
   TORCH_INTERNAL_ASSERT(static_cast<bool>(meta_));
+  CheckTensorRank(ndim);
   meta_->ndim_ = static_cast<int>(ndim);
   for (SizeType i = 0; i < meta_->ndim_; ++i) {
     meta_->dims_[i] = static_cast<SizeType>(dims[i]);

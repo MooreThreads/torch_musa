@@ -192,6 +192,35 @@ def patch_memory_access(dst_file: str) -> None:
         f.write(content)
 
 
+def patch_softmax_double_bridge(dst_file: str) -> None:
+    r"""Copy FP64 softmax helpers beside the generated SoftMax translation unit."""
+    normalized = abspath(dst_file).replace("\\", "/")
+    if not normalized.endswith("/aten/src/ATen/native/musa/SoftMax.mu"):
+        return
+
+    bridge_file = "SoftmaxDoubleBridge.inc"
+    bridge_source = join(dirname(abspath(__file__)), bridge_file)
+    bridge_destination = join(dirname(dst_file), bridge_file)
+    shutil.copy(bridge_source, bridge_destination)
+
+    with open(dst_file, "r", encoding="utf-8") as dst_source:
+        content = dst_source.read()
+
+    bridge_include = f'#include "{bridge_file}"'
+    if bridge_include in content:
+        return
+    if not content.endswith("\n"):
+        content += "\n"
+
+    with open(dst_file, "w", encoding="utf-8", newline="\n") as dst_source:
+        dst_source.write(content)
+        dst_source.write(
+            "\n// FP64 softmax bridge used by "
+            "torch_musa/csrc/aten/ops/musa/SoftmaxKernel.mu\n"
+        )
+        dst_source.write(bridge_include + "\n")
+
+
 def port_cuda(
     pytorch_src_root: str, pytorch_install_root: str, generated_dir: str
 ) -> None:
@@ -358,6 +387,7 @@ def port_cuda(
                     excluded_files_mapping,
                 )
                 patch_memory_access(dst_file)
+                patch_softmax_double_bridge(dst_file)
 
     # 2. Copy several special files about macros files
     special_copy_files = {
