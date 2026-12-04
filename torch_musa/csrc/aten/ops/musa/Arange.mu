@@ -93,6 +93,7 @@ Tensor& ArangeStartOut(
 
         double size_d;
         if constexpr (std::is_same_v<scalar_t, int64_t>) {
+          TORCH_CHECK_VALUE(xstep != 0, "step must be nonzero");
           int64_t sgn = (xstep > 0) - (xstep < 0);
           size_d = std::ceil((xend - xstart + xstep - sgn) / xstep);
         } else {

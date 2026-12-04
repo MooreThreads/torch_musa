@@ -200,6 +200,7 @@ std::pair<muTensor, muTensor> CreateMUTensorsCompression(
   }
 
   const int ndim = prev_dim + 1;
+  CheckTensorRank(ndim);
   // adjust to the compressed dim.
   shape1.resize(ndim);
   stride1.resize(ndim);

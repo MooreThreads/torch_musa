@@ -5,12 +5,27 @@
 #include <vector>
 
 #include <ATen/core/TensorBase.h>
+#include <c10/util/Exception.h>
 
 #include <mudnn.h>
 
 #include "torch_musa/csrc/aten/mudnn/Descriptors.h"
 
 namespace at::musa {
+
+inline void CheckTensorRank(int64_t ndim) {
+#ifdef TORCH_MUSA_USE_MUDNN_C_API
+  constexpr int64_t kMaxMudnnRank = MUDNN_DIM_MAX;
+#else
+  constexpr int64_t kMaxMudnnRank = 10;
+#endif
+  TORCH_CHECK(
+      ndim <= kMaxMudnnRank,
+      "muDNN tensor rank ",
+      ndim,
+      " exceeds the maximum supported rank of ",
+      kMaxMudnnRank);
+}
 
 #ifdef TORCH_MUSA_USE_MUDNN_C_API
 
