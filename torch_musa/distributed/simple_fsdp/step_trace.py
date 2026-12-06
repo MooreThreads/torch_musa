@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
 
 import torch
 from torch import nn
+from torch.distributed.fsdp._common_utils import (
+    collect_grad_tensors,
+    replace_grad_tensors,
+)
 from torch.fx.traceback import annotate
 
 from .graph_passes import PARAMETER_GRADIENT_FQNS_META
@@ -57,18 +62,75 @@ def _compute_annotated_parameter_gradients(
     return tuple(tagged_gradients)
 
 
+# pylint: disable-next=abstract-method
+class _InputGradientBoundary(torch.autograd.Function):
+    """Accumulate gradients at the block input before passing them upstream."""
+
+    @staticmethod
+    # pylint: disable-next=arguments-differ,unused-argument
+    def forward(ctx, *inputs):
+        return inputs
+
+    @staticmethod
+    def backward(ctx, *grads):
+        return grads
+
+
+def _layer_blocks(module: nn.Module) -> Iterator[nn.Module]:
+    """Yield outer layer-list entries, not their internal projections."""
+    if isinstance(module, nn.ModuleList):
+        yield from module
+    else:
+        for child in module.children():
+            yield from _layer_blocks(child)
+
+
+def _block_input_gradient_boundary(_module, args, kwargs):
+    if not torch.is_grad_enabled():
+        return None
+    inputs = collect_grad_tensors((args, kwargs))
+    if not inputs:
+        return None
+    outputs = _InputGradientBoundary.apply(*inputs)
+    return replace_grad_tensors((args, kwargs), iter(outputs))
+
+
 def trace_forward_backward_step(
     step_fn: Callable[..., torch.Tensor],
     module: nn.Module,
     *args: Any,
     trace_config: SimpleFSDPTraceConfig | None = None,
+    _boundary_modules: tuple[nn.Module, ...] | None = None,
     **kwargs: Any,
 ) -> TracedResult:
     """Trace ``step_fn`` and explicit parameter gradients as one FX graph."""
     config = trace_config or SimpleFSDPTraceConfig()
+    blocks = ()
+    if any(parameter.requires_grad for parameter in module.parameters()):
+        selected = (
+            _layer_blocks(module) if _boundary_modules is None else _boundary_modules
+        )
+        blocks = tuple(dict.fromkeys(selected))
+
+    boundary_fqns = []
+    if blocks:
+        block_set = set(blocks)
+        boundary_fqns = [
+            name or "<root>"
+            for name, submodule in module.named_modules()
+            if submodule in block_set
+        ]
+    print(f"[SimpleFSDP][Graph] input_boundary_modules={boundary_fqns}", flush=True)
 
     def full_step(*step_args: Any, **step_kwargs: Any) -> list[Any]:
-        loss = step_fn(*step_args, **step_kwargs)
+        with ExitStack() as hooks:
+            for block in blocks:
+                hooks.enter_context(
+                    block.register_forward_pre_hook(
+                        _block_input_gradient_boundary, with_kwargs=True
+                    )
+                )
+            loss = step_fn(*step_args, **step_kwargs)
         if not isinstance(loss, torch.Tensor):
             raise TypeError(
                 "trace_forward_backward_step requires step_fn to return a Tensor"
@@ -102,11 +164,12 @@ def trace_forward_backward_step(
                 )
         return [loss, *gradients]
 
-    return minimal_fx_tracer(
+    trace = minimal_fx_tracer(
         full_step,
         module=module,
         record_stack_traces=config.record_stack_traces,
-    )(*args, **kwargs)
+    )
+    return trace(*args, **kwargs)
 
 
 def run_traced_forward_backward_step(
@@ -134,10 +197,12 @@ class SimpleFSDPForwardBackwardTracer:
         step_fn: Callable[..., torch.Tensor],
         *,
         trace_config: SimpleFSDPTraceConfig | None = None,
+        boundary_modules: tuple[nn.Module, ...] | None = None,
     ) -> None:
         self.module = module
         self.step_fn = step_fn
         self.trace_config = trace_config or SimpleFSDPTraceConfig()
+        self._boundary_modules = boundary_modules
         self.traced_result: TracedResult | None = None
 
     def trace(self, *args: Any, **kwargs: Any) -> TracedResult:
@@ -146,6 +211,7 @@ class SimpleFSDPForwardBackwardTracer:
             self.module,
             *args,
             trace_config=self.trace_config,
+            _boundary_modules=self._boundary_modules,
             **kwargs,
         )
         return self.traced_result

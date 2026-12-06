@@ -203,6 +203,13 @@ The GPU residency allowance keeps mm/addmm outputs with lower FLOPs per output
 byte on the GPU first. All remaining eligible activation outputs are offloaded;
 host memory must accommodate their CPU buffers.
 
+When `module_bucket_plans` is explicit, each string FQN also selects that
+module's input-gradient boundary during tracing. A sequence of FQNs groups
+communication only and does not add input boundaries. For example,
+`(("embed", "head"), "blocks.0")` adds a boundary only to `blocks.0`.
+If the plan is `None`, boundary selection uses the default layer-list inference.
+Boundary selection is independent of whether communication bucketing is enabled.
+
 Offload-specific settings apply only with `memory_policy="sac_and_offload"`.
 The policy saves mm/addmm and MUSA FlashAttention outputs for backward, then
 selects eligible saved activations by size and GPU residency allowance, without interval
