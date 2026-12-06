@@ -264,8 +264,18 @@ def compile_simple_fsdp_step(
                 flush=True,
             )
             torch._dynamo.config.capture_scalar_outputs = True
+            boundary_modules = None
+            if (plans := config.module_bucket_plans) is not None:
+                boundary_modules = tuple(
+                    module.get_submodule(plan)
+                    for plan in plans
+                    if isinstance(plan, str)
+                )
             tracer = SimpleFSDPForwardBackwardTracer(
-                module, step_fn, trace_config=trace_config
+                module,
+                step_fn,
+                trace_config=trace_config,
+                boundary_modules=boundary_modules,
             )
             traced = tracer.trace(*bound.args, **bound.kwargs)
             print(
