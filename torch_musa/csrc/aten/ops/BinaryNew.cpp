@@ -335,6 +335,13 @@ void DivImpl(MusaTensorIterator& iter, const std::string& op_name) {
     }
   }
 
+  if constexpr (div_mode == BINARY_MODE::FLOORDIV) {
+    if (c10::isIntegralType(iter.common_dtype(), false)) {
+      native::div_floor_stub(iter.device_type(), iter);
+      return;
+    }
+  }
+
   if (C10_UNLIKELY(BinaryDivFallThroughCPU(iter))) {
     const auto cpu_out = cpu::div(iter.tensor(1).cpu(), iter.tensor(2).cpu());
     iter.output().copy_(cpu_out);
