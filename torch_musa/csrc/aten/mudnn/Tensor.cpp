@@ -27,8 +27,8 @@ struct muTensor::Meta {
   mudnnDataType_t dtype_ = MUDNN_DATA_FLOAT;
   mudnnTensorFormat_t format_ = MUDNN_TENSOR_NCHW;
   int ndim_ = 0;
-  muTensor::SizeType dims_[MUDNN_DIM_MAX];
-  muTensor::SizeType strides_[MUDNN_DIM_MAX];
+  muTensor::SizeType dims_[MudnnMaxTensorDim()];
+  muTensor::SizeType strides_[MudnnMaxTensorDim()];
   std::optional<float> scale_;
 };
 
@@ -142,13 +142,18 @@ mudnnStatus_t muTensor::GetNdInfo(std::vector<int64_t>& dim) {
       dim.emplace_back(meta_->dims_[i]);
     }
   } else {
-    int tmp_dims[MUDNN_DIM_MAX];
-    int tmp_strs[MUDNN_DIM_MAX];
+    int tmp_dims[MudnnMaxTensorDim()];
+    int tmp_strs[MudnnMaxTensorDim()];
     int tmp_ndim;
     mudnnDataType_t tmp_dt;
     CHECK_MUDNN_STATUS(
         mudnnGetTensorNdDescriptor(
-            Desc(), MUDNN_DIM_MAX, &tmp_dt, &tmp_ndim, tmp_dims, tmp_strs),
+            Desc(),
+            MudnnMaxTensorDim(),
+            &tmp_dt,
+            &tmp_ndim,
+            tmp_dims,
+            tmp_strs),
         "mudnnGetTensorNdDescriptor");
     for (SizeType i = 0; i < tmp_ndim; ++i) {
       dim.emplace_back(tmp_dims[i]);
@@ -168,13 +173,18 @@ mudnnStatus_t muTensor::GetNdInfo(
       stride.emplace_back(meta_->strides_[i]);
     }
   } else {
-    int tmp_dims[MUDNN_DIM_MAX];
-    int tmp_strs[MUDNN_DIM_MAX];
+    int tmp_dims[MudnnMaxTensorDim()];
+    int tmp_strs[MudnnMaxTensorDim()];
     int tmp_ndim;
     mudnnDataType_t tmp_dt;
     CHECK_MUDNN_STATUS(
         mudnnGetTensorNdDescriptor(
-            Desc(), MUDNN_DIM_MAX, &tmp_dt, &tmp_ndim, tmp_dims, tmp_strs),
+            Desc(),
+            MudnnMaxTensorDim(),
+            &tmp_dt,
+            &tmp_ndim,
+            tmp_dims,
+            tmp_strs),
         "mudnnGetTensorNdDescriptor");
     for (SizeType i = 0; i < tmp_ndim; ++i) {
       dim.emplace_back(tmp_dims[i]);

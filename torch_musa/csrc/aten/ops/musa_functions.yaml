@@ -38,6 +38,12 @@
 - func: hypot_
 - func: hypot.out
 
+- func: elu
+- func: elu_
+- func: elu.out
+  dispatch:
+    PrivateUse1: EluOut
+
 - func: elu_backward
 - func: elu_backward.grad_input
 
@@ -1394,17 +1400,6 @@
     PrivateUse1: FloorOut
     SparsePrivateUse1: floor_sparse_out
     SparseCsrPrivateUse1: floor_sparse_csr_out
-
-- func: elu
-  dispatch:
-    PrivateUse1: Elu
-- func: elu_
-  dispatch:
-    PrivateUse1: Elu_
-- func: elu.out
-  structured: false
-  dispatch:
-    PrivateUse1: EluOut
 
 - func: hardtanh
   dispatch:

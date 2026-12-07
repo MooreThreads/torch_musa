@@ -642,6 +642,92 @@ def test_leaky_relu_backward(value):
 # test test_leaky_relu_backward end
 
 
+@pytest.mark.parametrize("dtype", float_dtypes)
+@pytest.mark.parametrize(
+    "alpha,scale,input_scale",
+    [(2.0, 1.0, 1.0), (2.0, 3.0, 1.0), (2.0, 1.0, 4.0), (2.0, -3.0, 1.0)],
+    ids=["default_scales", "scale", "input_scale", "negative_scale"],
+)
+@pytest.mark.parametrize("variant", ["functional", "inplace", "out"])
+def test_elu_scales(dtype, alpha, scale, input_scale, variant):
+    cpu_input = torch.tensor([[-2.0, -1.0, -0.125], [0.0, 2.0, 8.72]], dtype=dtype).t()
+    musa_input = cpu_input.to("musa")
+    params = (alpha, scale, input_scale)
+    expected = torch.ops.aten.elu(cpu_input, *params)
+
+    if variant == "inplace":
+        actual = torch.ops.aten.elu_(musa_input, *params)
+        assert actual is musa_input
+    elif variant == "out":
+        out = torch.empty_like(musa_input)
+        actual = torch.ops.aten.elu.out(musa_input, *params, out=out)
+        assert actual is out
+    else:
+        actual = torch.ops.aten.elu(musa_input, *params)
+
+    atol, rtol = ACT_TEST_TOLERANCE[dtype]
+    torch.testing.assert_close(actual.cpu(), expected, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("scale", [1.0, 3.0])
+def test_elu_out_strided(scale):
+    cpu_input = torch.tensor([[-2.0, 0.0], [2.0, 8.72]])
+    musa_input = cpu_input.to("musa")
+    backing = torch.full((2, 4), -99.0, device="musa")
+    out = backing[:, ::2]
+
+    actual = torch.ops.aten.elu.out(musa_input, 2.0, scale, out=out)
+
+    assert actual is out
+    assert out.stride() == (4, 2)
+    torch.testing.assert_close(out.cpu(), torch.ops.aten.elu(cpu_input, 2.0, scale))
+    torch.testing.assert_close(backing[:, 1::2].cpu(), torch.full((2, 2), -99.0))
+
+
+@pytest.mark.parametrize("height,width", [(1, 1), (4, 5)])
+def test_elu_out_mixed_memory_formats(height, width):
+    shape = (2, 3, height, width)
+    cpu_input = torch.linspace(-2.0, 2.0, 6 * height * width).reshape(shape)
+    musa_input = torch.empty(shape, device="musa", memory_format=torch.channels_last)
+    musa_input.copy_(cpu_input)
+    out = torch.empty_like(musa_input, memory_format=torch.contiguous_format)
+    out_stride = out.stride()
+    assert musa_input.stride() != out_stride
+
+    actual = torch.ops.aten.elu.out(musa_input, 2.0, out=out)
+
+    assert actual is out and out.stride() == out_stride
+    torch.testing.assert_close(out.cpu(), torch.ops.aten.elu(cpu_input, 2.0))
+
+
+@pytest.mark.parametrize("rank", [10, 11])
+def test_elu_high_rank(rank):
+    cpu_input = torch.tensor([-2.0, 0.0, 2.0]).reshape((1,) * (rank - 1) + (3,))
+    expected = torch.ops.aten.elu(cpu_input, 2.0)
+    actual = torch.ops.aten.elu(cpu_input.to("musa"), 2.0)
+
+    torch.testing.assert_close(actual.cpu(), expected)
+
+
+@pytest.mark.parametrize("inplace", [False, True])
+def test_selu_matches_cpu(inplace):
+    cpu_input = torch.tensor([-1.0, 0.0, 2.0, 8.72], dtype=torch.float32)
+    musa_input = cpu_input.to("musa")
+    expected = torch.nn.functional.selu(cpu_input, inplace=inplace)
+    actual = torch.nn.functional.selu(musa_input, inplace=inplace)
+    torch.testing.assert_close(actual.cpu(), expected)
+
+
+def test_elu_inplace_backward_with_input_scale():
+    cpu_input = torch.tensor([-1.0, -0.125, 0.0, 2.0], requires_grad=True)
+    musa_input = cpu_input.detach().to("musa").requires_grad_()
+    params = (2.0, 3.0, 4.0)
+
+    torch.ops.aten.elu_(cpu_input.clone(), *params).sum().backward()
+    torch.ops.aten.elu_(musa_input.clone(), *params).sum().backward()
+    torch.testing.assert_close(musa_input.grad.cpu(), cpu_input.grad)
+
+
 # ============================== Test complex abs kernel func begin ============================== #
 
 

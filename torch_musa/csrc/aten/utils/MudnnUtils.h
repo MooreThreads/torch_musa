@@ -11,6 +11,9 @@ namespace at::musa {
 
 muTensor CreateMUTensor(const Tensor& t, bool permute_if_not_contiguous = true);
 
+// Preserve the tensor's sizes and strides and leave the format at its default.
+muTensor CreateMUTensorNoPermute(const Tensor& t);
+
 std::pair<muTensor, muTensor> CreateMUTensorsCompression(
     const Tensor& t1,
     const Tensor& t2);
