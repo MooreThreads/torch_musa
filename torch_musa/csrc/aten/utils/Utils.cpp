@@ -235,6 +235,18 @@ muTensor CreateMUTensor(const Tensor& t, bool permute_if_not_contiguous) {
   return rst;
 }
 
+muTensor CreateMUTensorNoPermute(const Tensor& t) {
+  const auto ndim = t.dim();
+  CheckTensorRank(ndim);
+  muTensor descriptor;
+  SetMUTensorDType(t.scalar_type(), descriptor);
+  SetMUTensorAddr(t.data_ptr(), descriptor);
+  CHECK_MUDNN_STATUS(
+      descriptor.SetNdInfo(ndim, t.sizes().data(), t.strides().data()),
+      "SetNdInfo");
+  return descriptor;
+}
+
 void InternalMemFree(void* ptr) {
   if (!ptr) {
     return;

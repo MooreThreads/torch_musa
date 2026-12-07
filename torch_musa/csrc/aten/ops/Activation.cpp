@@ -18,6 +18,7 @@
 #include <ATen/native/Activation.h>
 #include <ATen/native/Resize.h>
 #include <ATen/ops/abs_native.h>
+#include <ATen/ops/elu_native.h>
 #include <ATen/ops/leaky_relu_backward_native.h>
 #endif
 
@@ -402,52 +403,31 @@ SCALAR_COMPARISON(GtScalar, UNARY_MODE::GT)
 SCALAR_COMPARISON(EqScalar, UNARY_MODE::EQ)
 SCALAR_COMPARISON(NeScalar, UNARY_MODE::NE)
 
-/**
- * auto poscoef = scale.to<float>(); // default this to 1
- * auto negiptcoef = input_scale.to<float>();
- * Original PyTorch implementation follows:
- * out = out <= 0 ? (exp(input * negiptcoef) - 1) * negcoef : input *
- * postcoef
- * this equation is a little different with the ELU definition: out
- * = out <= 0 ? (exp(input) - 1) * alpha : input Unfortunately, mudnn didn't
- * support the upper one. Fortunately, Elu will always be valid.
- */
-at::Tensor Elu(
-    const at::Tensor& self,
-    const c10::Scalar& alpha,
-    const c10::Scalar& scale,
-    const c10::Scalar& input_scale) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  return Unary(__func__, self, [&](::musa::dnn::Unary& op) {
-    auto negcoef = alpha.to<float>() * scale.to<float>();
-    SetUnary(op, UNARY_MODE::ELU, negcoef);
-  });
-}
-at::Tensor& Elu_(
-    at::Tensor& self,
-    const c10::Scalar& alpha,
-    const c10::Scalar& scale,
-    const c10::Scalar& input_scale) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  Unary_(__func__, self, [&](::musa::dnn::Unary& op) {
-    auto negcoef = alpha.to<float>() * scale.to<float>();
-    SetUnary(op, UNARY_MODE::ELU, negcoef);
-  });
-  return self;
-}
+TORCH_IMPL_FUNC(EluOut)
+(const Tensor& self,
+ const Scalar& alpha,
+ const Scalar& scale,
+ const Scalar& input_scale,
+ const Tensor& result) {
+  const auto scalar_type = self.scalar_type();
+  const bool mudnn_dtype =
+      scalar_type == kFloat || scalar_type == kHalf || scalar_type == kBFloat16;
+  // muDNN ELU only accepts alpha, and its descriptors have a fixed rank limit.
+  if (!mudnn_dtype || scale.to<double>() != 1.0 ||
+      input_scale.to<double>() != 1.0 || self.dim() > MudnnMaxTensorDim()) {
+    at::native::elu_stub(device_type(), *this, alpha, scale, input_scale);
+    return;
+  }
 
-at::Tensor& EluOut(
-    const at::Tensor& self,
-    const c10::Scalar& alpha,
-    const c10::Scalar& scale,
-    const c10::Scalar& input_scale,
-    at::Tensor& result) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  UnaryOut(__func__, result, self, [&](::musa::dnn::Unary& op) {
-    auto negcoef = alpha.to<float>() * scale.to<float>();
-    SetUnary(op, UNARY_MODE::ELU, negcoef);
-  });
-  return result;
+  if (numel() == 0) {
+    return;
+  }
+
+  auto out = CreateMUTensorNoPermute(result);
+  auto in = CreateMUTensorNoPermute(self);
+  ::musa::dnn::Unary op;
+  SetUnary(op, UNARY_MODE::ELU, alpha.to<float>());
+  CHECK_MUDNN_STATUS(op.Run(GetMudnnHandle(), out, in), "Run ELU");
 }
 
 at::Tensor Softplus(

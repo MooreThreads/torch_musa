@@ -13,18 +13,21 @@
 
 namespace at::musa {
 
-inline void CheckTensorRank(int64_t ndim) {
+constexpr int64_t MudnnMaxTensorDim() {
 #ifdef TORCH_MUSA_USE_MUDNN_C_API
-  constexpr int64_t kMaxMudnnRank = MUDNN_DIM_MAX;
+  return MUDNN_DIM_MAX;
 #else
-  constexpr int64_t kMaxMudnnRank = 10;
+  return 10;
 #endif
+}
+
+inline void CheckTensorRank(int64_t ndim) {
   TORCH_CHECK(
-      ndim <= kMaxMudnnRank,
+      ndim <= MudnnMaxTensorDim(),
       "muDNN tensor rank ",
       ndim,
       " exceeds the maximum supported rank of ",
-      kMaxMudnnRank);
+      MudnnMaxTensorDim());
 }
 
 #ifdef TORCH_MUSA_USE_MUDNN_C_API
