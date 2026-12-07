@@ -19,6 +19,7 @@
 #include <ATen/ops/_logcumsumexp_native.h>
 #include <ATen/ops/_sparse_sum.h>
 #include <ATen/ops/_sparse_sum_native.h>
+#include <ATen/ops/abs.h>
 #include <ATen/ops/add.h>
 #include <ATen/ops/all_meta.h>
 #include <ATen/ops/all_native.h>
@@ -74,6 +75,7 @@
 #include <ATen/ops/nansum_native.h>
 #include <ATen/ops/narrow.h>
 #include <ATen/ops/native_norm.h>
+#include <ATen/ops/ne.h>
 #include <ATen/ops/norm.h>
 #include <ATen/ops/norm_meta.h>
 #include <ATen/ops/norm_native.h>
@@ -520,6 +522,46 @@ void NormDtypeImpl(
     IntArrayRef dim,
     bool keepdim,
     Tensor& out) {
+  auto ord = p.value_or(Scalar(2));
+  auto sizes = self.sizes();
+  auto ndim = self.dim();
+
+  auto opt_dim_ = dim.vec();
+  maybe_wrap_dims(opt_dim_, ndim);
+
+  using Int = IntArrayRef::value_type;
+  std::vector<Int> all_dim(ndim);
+  std::iota(all_dim.begin(), all_dim.end(), 0);
+
+  auto reduce_dim = opt_dim_.empty() ? all_dim : opt_dim_;
+
+  bool is_reduce_over_1D_vector = true;
+  for (auto i : reduce_dim) {
+    if (sizes[i] != 1) {
+      is_reduce_over_1D_vector = false;
+      break;
+    }
+  }
+
+  if (is_reduce_over_1D_vector) {
+    Tensor self_;
+    if (self.dtype() != out.dtype()) {
+      self_ = self.to(out.dtype());
+    } else {
+      self_ = self;
+    }
+    if (ord.toDouble() != 0.0) {
+      keepdim
+          ? at::abs_outf(self_, const_cast<Tensor&>(out))
+          : at::abs_outf(self_.squeeze(reduce_dim), const_cast<Tensor&>(out));
+    } else {
+      keepdim
+          ? at::ne_outf(self_, 0, const_cast<Tensor&>(out))
+          : at::ne_outf(self_.squeeze(reduce_dim), 0, const_cast<Tensor&>(out));
+    }
+    return;
+  }
+
   const auto inp_dtype = self.scalar_type();
   const auto out_dtype = out.scalar_type();
 
@@ -532,7 +574,6 @@ void NormDtypeImpl(
         keepdim,
         ScalarType::Double,
         ScalarType::Double);
-    const auto ord = p.value_or(Scalar(2));
     native::norm_stub(iter.device_type(), iter, ord);
     return;
   }

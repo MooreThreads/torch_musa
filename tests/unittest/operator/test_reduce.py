@@ -346,6 +346,28 @@ def test_norm(input_data, dtype):
 
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("p", [-41.0, 0.0, 41.0, None])
+@pytest.mark.parametrize("keepdim", [False, True])
+@pytest.mark.parametrize("dtype", [None, torch.float64])
+@pytest.mark.parametrize("dim", [1, (1, -1)])
+def test_norm_singleton_dims(p, keepdim, dtype, dim):
+    values = torch.tensor(
+        [-0.109, 0.114, 0.0, 1.0, -10.0, 0.01, 2.0, 9.0], dtype=torch.float32
+    ).reshape(2, 1, 4, 1)
+    expected = torch.norm(values, p=p, dim=dim, keepdim=keepdim, dtype=dtype)
+    musa_values = values.musa()
+    result = torch.norm(musa_values, p=p, dim=dim, keepdim=keepdim, dtype=dtype)
+    torch.testing.assert_close(result.cpu(), expected)
+
+    out = torch.empty_like(result)
+    assert (
+        torch.norm(musa_values, p=p, dim=dim, keepdim=keepdim, dtype=dtype, out=out)
+        is out
+    )
+    torch.testing.assert_close(out.cpu(), expected)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("input_data", input_data)
 def test_norm_fp16(input_data):
     input_data["input"] = input_data["input"].to(torch.float16).to(torch.float32)
