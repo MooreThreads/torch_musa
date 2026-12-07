@@ -237,6 +237,17 @@ def test_div(input_data, dtype, func):
         function(input_data, dtype, dtype, func)
 
 
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
+def test_floor_divide_integer_by_zero(dtype):
+    dividend = torch.tensor([-7, -1, 0, 1, 7], dtype=dtype, device="musa")
+    divisor = torch.zeros_like(dividend)
+
+    result = torch.floor_divide(dividend, divisor)
+
+    assert torch.all(result == 0).item()
+
+
 # test add_alpha and sub_alpha(only support float)
 dtypes = [torch.float32, torch.float16]
 if testing.get_musa_arch() >= 22:

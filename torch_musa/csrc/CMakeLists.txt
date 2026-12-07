@@ -147,6 +147,9 @@ file(
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/AmpKernels.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/AveragePool3d.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Bucketization.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/BinaryDivFloorKernel.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/BinaryDivTrueKernel.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/BinaryDivTruncKernel.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/BinaryMiscBackwardOpsKernels.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/BinaryMiscOpsKernels.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/BinaryBitwiseOpsKernels.mu
