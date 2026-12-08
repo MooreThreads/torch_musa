@@ -164,3 +164,19 @@ def notest_embedding_bag_fp16(input_data, mode):
         comparators=testing.DefaultComparator(abs_diff=1e-6),
     )
     test.check_musafp16_vs_musafp32({"input": input_data["input"]}, train=True)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+def test_embedding_bag_bag_size_with_last_offset():
+    weight = torch.ones((4, 2), device="musa")
+    indices = torch.tensor([0, 1, 2, 3, 0, 1], device="musa")
+    offsets = torch.tensor([0, 2, 6], device="musa")
+
+    output, _, bag_size, _ = torch.ops.aten._embedding_bag.default(
+        weight, indices, offsets, mode=1, include_last_offset=True
+    )
+
+    assert output.shape == (2, 2)
+    # CUDA allocates one slot per offset. Only the actual bag counts are written.
+    assert bag_size.shape == offsets.shape
+    torch.testing.assert_close(bag_size[:2].cpu(), torch.tensor([2, 4]))

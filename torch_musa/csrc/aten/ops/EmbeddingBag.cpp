@@ -70,7 +70,7 @@ std::tuple<Tensor, Tensor, Tensor, Tensor> EmbeddingBag(
       promoteTypes(offsets.scalar_type(), indices.scalar_type());
   const auto IdxOpt = indices.options().dtype(promoteIdxType);
   auto offset2bag = at::empty({indices.size(0)}, IdxOpt);
-  auto bag_size = at::empty({numBags}, IdxOpt);
+  auto bag_size = at::empty(offsets.sizes(), IdxOpt);
 
   Tensor max_indices;
   if (mode == native::EmbeddingBagMode::MAX) {
