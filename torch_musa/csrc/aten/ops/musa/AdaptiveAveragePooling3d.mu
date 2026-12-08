@@ -298,6 +298,7 @@ void AdaptiveAvgPool3DOutMUSATemplate(
   int output_width = output_size[2];
 
   if (input_.ndimension() == 4) {
+    batch_size = 1;
     channels = input_.size(0);
     input_depth = input_.size(1);
     input_height = input_.size(2);
