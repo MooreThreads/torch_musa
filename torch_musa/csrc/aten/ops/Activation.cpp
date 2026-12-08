@@ -114,20 +114,6 @@ static inline Tensor MusaAbsWithKernelComplex2Float(const Tensor& self) {
   return MusaAbsOutWithKernelComplex2Float(self, result);
 }
 
-at::Scalar get_truncate_scalar(
-    const Tensor& input,
-    const Scalar& value,
-    const Tensor& output) {
-  at::TensorIterator iter;
-
-  Tensor b = at::native::wrapped_scalar_tensor(value);
-  iter.build_borrowing_except_last_argument_comparison_op(output, input, b);
-
-  auto comm_dtype = iter.common_dtype();
-  Tensor trans_b = b.to(comm_dtype);
-  return trans_b.item();
-}
-
 bool IsStorageEqNe(const Tensor& input, UNARY_MODE mode) {
   return (mode == UNARY_MODE::EQ || mode == UNARY_MODE::NE) &&
       (input.scalar_type() == ScalarType::Float4_e2m1fn_x2 ||
@@ -180,12 +166,15 @@ void UnaryBoolCall(
     StorageEqNeCall(output, input, value, mode);
     return;
   }
+  auto common_dtype = native::result_type(input, value);
+  auto converted = value.type() == common_dtype
+      ? value
+      : c10::scalar_to_tensor(value).to(common_dtype).item();
   UnaryCall(op_name, output, input, [&](::musa::dnn::Unary& op) {
-    if (isIntegralType(value.type(), true)) {
-      at::Scalar alpha = get_truncate_scalar(input, value, output);
-      SetUnary(op, mode, alpha.to<int64_t>());
+    if (c10::isFloatingType(common_dtype)) {
+      SetUnary(op, mode, converted.toDouble());
     } else {
-      SetUnary(op, mode, value.to<double>());
+      SetUnary(op, mode, converted.toLong());
     }
   });
 }
