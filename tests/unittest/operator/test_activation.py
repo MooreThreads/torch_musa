@@ -831,6 +831,36 @@ def test_unary_compare_no_bool_output_ops(input_data, func):
 
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", unary_compare_ops)
+@pytest.mark.parametrize(
+    "dtype, values, scalar",
+    [(dtype, [3.14, 1.0, 3.140625, 0.0], 3.14) for dtype in float_dtypes]
+    + [
+        (torch.int8, [-1, 0, 1], 255),
+        (torch.int32, [1, 2], 1.5),
+        (torch.float32, [2**63, 0], 2**63 - 1),
+    ],
+)
+def test_scalar_comparison_common_dtype(func, dtype, values, scalar):
+    cpu = torch.tensor(values, dtype=dtype)
+    print("cpu tensor: ", cpu)
+    musa = cpu.musa()
+    expected = func(cpu, scalar)
+    print("expected tensor: ", expected)
+    result = func(musa, scalar).cpu()
+    print("result: ", result)
+    assert torch.equal(func(musa, scalar).cpu(), expected)
+
+    out = torch.empty_like(musa, dtype=torch.bool)
+    assert func(musa, scalar, out=out) is out
+    assert torch.equal(out.cpu(), expected)
+
+    inplace = getattr(musa, func.__name__ + "_")
+    assert inplace(scalar) is musa
+    assert torch.equal(musa.cpu(), expected.to(dtype))
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize(
     "shape",
     [
