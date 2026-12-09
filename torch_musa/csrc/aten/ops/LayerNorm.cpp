@@ -10,6 +10,7 @@
 #include <ATen/ops/empty_like_native.h>
 #include <ATen/ops/native_layer_norm_backward_native.h>
 #include <ATen/ops/native_layer_norm_native.h>
+#include <ATen/ops/ones_like.h>
 #include <ATen/ops/zeros_like.h>
 #include <ATen/ops/zeros_like_native.h>
 #endif
@@ -104,6 +105,11 @@ std::tuple<Tensor, Tensor, Tensor> NativeLayerNorm(
         bias.scalar_type());
     beta = bias.contiguous();
     mt_beta = CreateMUTensor(beta);
+    if (!weight.defined()) {
+      // muDNN LayerNorm requires gamma to apply beta.
+      gamma = at::ones_like(beta);
+      mt_gamma = CreateMUTensor(gamma);
+    }
   } else if (weight.defined()) {
     // weight != None && bias == None is not supported in muDNN.
     beta = at::zeros_like(weight);

@@ -178,3 +178,25 @@ def test_layer_norm_bias_None(embedding_dim, batch, sequence_length):
     )
     test.check_result()
     test._comparators = [testing.DefaultComparator(abs_diff=1e-2)]
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_native_layer_norm_bias_without_weight(dtype):
+    shape = (1, 2, 3)
+    x = torch.arange(6, dtype=torch.float32).reshape(shape)
+    bias = torch.arange(1, 7, dtype=torch.float32).reshape(shape)
+    layer_norm = torch.ops.aten.native_layer_norm.default
+
+    expected, expected_mean, expected_rstd = layer_norm(x, shape, None, bias, 0.5)
+    actual, actual_mean, actual_rstd = layer_norm(
+        x.to(device="musa", dtype=dtype),
+        shape,
+        None,
+        bias.to(device="musa", dtype=dtype),
+        0.5,
+    )
+
+    torch.testing.assert_close(actual.cpu(), expected.to(dtype))
+    torch.testing.assert_close(actual_mean.cpu(), expected_mean)
+    torch.testing.assert_close(actual_rstd.cpu(), expected_rstd)
