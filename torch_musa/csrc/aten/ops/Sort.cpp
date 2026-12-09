@@ -1,4 +1,5 @@
 #include <ATen/Config.h>
+#include <ATen/ExpandUtils.h>
 #include <ATen/native/Pool.h>
 #include <torch/library.h>
 
@@ -6,6 +7,7 @@
 #include <ATen/Functions.h>
 #include <ATen/NativeFunctions.h>
 #else
+#include <ATen/ops/empty_strided.h>
 #include <ATen/ops/sort.h>
 #include <ATen/ops/sort_native.h>
 #include <ATen/ops/sort_ops.h>
@@ -101,7 +103,22 @@ std::tuple<Tensor&, Tensor&> SortStableOut(
       stable.has_value(),
       "sort_out(): c10::optional<bool> for stable has to have value.");
   bool stable_ = stable.value();
-  SortCall(values, indices, self_, dim_, descending, stable_);
+
+  // muDNN only supports contiguous input/output.  If the caller-visible
+  // output layout is strided, compute into contiguous temporaries and copy
+  // back so that the output still satisfies the structured meta contract.
+  const bool needs_copy_back =
+      !values.is_contiguous() || !indices.is_contiguous();
+  Tensor values_out =
+      needs_copy_back ? at::empty(self_.sizes(), values.options()) : values;
+  Tensor indices_out =
+      needs_copy_back ? at::empty(self_.sizes(), indices.options()) : indices;
+
+  SortCall(values_out, indices_out, self_, dim_, descending, stable_);
+  if (needs_copy_back) {
+    values.copy_(values_out);
+    indices.copy_(indices_out);
+  }
   return std::forward_as_tuple(values, indices);
 }
 
@@ -110,11 +127,16 @@ std::tuple<Tensor, Tensor> SortStable(
     c10::optional<bool> stable,
     int64_t dim,
     bool descending) {
-  auto self_ = self.contiguous();
-  Tensor values = at::empty(self_.sizes(), self_.options());
-  Tensor indices = at::empty(self_.sizes(), self_.options().dtype(kLong));
+  // Match the structured meta kernel: preserve the input layout when it is
+  // non-overlapping and dense, otherwise use the inferred dense strides.
+  std::vector<int64_t> strides = self.is_non_overlapping_and_dense()
+      ? self.strides().vec()
+      : at::infer_dense_strides(self.sizes(), self.strides());
+  Tensor values = at::empty_strided(self.sizes(), strides, self.options());
+  Tensor indices =
+      at::empty_strided(self.sizes(), strides, self.options().dtype(kLong));
 
-  return SortStableOut(self_, stable, dim, descending, values, indices);
+  return SortStableOut(self, stable, dim, descending, values, indices);
 }
 
 Tensor ArgsortStable(

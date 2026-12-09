@@ -78,6 +78,27 @@ def test_argsort(input_data, dtype, descending, stable):
     test.check_grad_fn()
 
 
+@testing.test_on_nonzero_card_if_multiple_musa_device(0)
+@pytest.mark.parametrize("base_shape", [(1, 1, 8, 8), (1, 1, 128, 494)])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_sort_stable_matches_cpu_layout(base_shape, transpose):
+    base = torch.randn(base_shape)
+    cpu_input = base.transpose(-2, -1) if transpose else base
+    musa_input = base.musa()
+    if transpose:
+        musa_input = musa_input.transpose(-2, -1)
+
+    cpu_values, cpu_indices = torch.sort(cpu_input, stable=True, dim=-1)
+    musa_values, musa_indices = torch.sort(musa_input, stable=True, dim=-1)
+
+    assert musa_values.shape == cpu_values.shape
+    assert musa_indices.shape == cpu_indices.shape
+    assert musa_values.stride() == cpu_values.stride()
+    assert musa_indices.stride() == cpu_indices.stride()
+    torch.testing.assert_close(musa_values.cpu(), cpu_values)
+    torch.testing.assert_close(musa_indices.cpu(), cpu_indices)
+
+
 input_datas = [
     [torch.tensor(1.5), 0],
     [torch.randn(10), 0],
