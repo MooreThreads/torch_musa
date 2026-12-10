@@ -31,6 +31,8 @@ from .common_utils import (
     cpu_and_musa,
     needs_musa,
     assert_equal,
+    tf32_off,
+    with_tf32_off,
 )
 
 # This is only used for testing purpose!

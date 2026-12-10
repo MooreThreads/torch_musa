@@ -7,6 +7,16 @@ import pytest
 from torch_musa import testing
 
 
+@pytest.fixture(autouse=True)
+def disable_tf32_for_fp32(dtype):
+    """Use full FP32 precision for this file's reference comparisons."""
+    if dtype == torch.float32:
+        with testing.tf32_off():
+            yield
+    else:
+        yield
+
+
 def get_conv_dtypes():
     dtypes = [
         torch.float32,
@@ -283,6 +293,64 @@ def test_conv2d_bwd(common_config, dtype, channels_last):
         [0, 0],
         common_config[6],
         [False, True, False],
+    ]
+    getattr(test, get_test_method(dtype))(inputs=inputs)
+
+
+conv2d_bwd_fp32_regression_configs = [
+    # in_shape, grad_output_shape, k, s, p, d, g
+    # repro: 3x3 / padding=1
+    [(4, 8, 32, 32), (4, 8, 32, 32), (3, 3), (1, 1), (1, 1), (1, 1), 1],
+    # repro: kernel=1 / padding=1 (GetRecommendBackwardDataAlgorithm)
+    [(2, 8, 16, 16), (2, 8, 18, 18), (1, 1), (1, 1), (1, 1), (1, 1), 1],
+    # upstream: channels_groups=[4, 128, 1], k=1, s=1, p=0
+    [(2, 4, 16, 16), (2, 128, 16, 16), (1, 1), (1, 1), (0, 0), (1, 1), 1],
+    # upstream: channels_groups=[3, 4, 1], k=1, s=1, p=1
+    [(2, 3, 16, 16), (2, 4, 18, 18), (1, 1), (1, 1), (1, 1), (1, 1), 1],
+    # upstream: channels_groups=[128, 128, 1], k=3, s=1, p=1
+    [(2, 128, 16, 16), (2, 128, 16, 16), (3, 3), (1, 1), (1, 1), (1, 1), 1],
+    # upstream: channels_groups=[128, 128, 1], k=3, s=2, p=1
+    [(2, 128, 16, 16), (2, 128, 8, 8), (3, 3), (2, 2), (1, 1), (1, 1), 1],
+]
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("common_config", conv2d_bwd_fp32_regression_configs)
+@pytest.mark.parametrize("dtype", [torch.float32])
+def test_conv2d_bwd_fp32_strict(common_config, dtype):
+    # muDNN < 3500 returns NOT_SUPPORTED for kernel=1/padding=1 backward data.
+    if (
+        common_config[2] == (1, 1)
+        and common_config[4] == (1, 1)
+        and torch.backends.mudnn.version() < 3500
+    ):
+        pytest.skip("kernel=1/padding=1 backward requires muDNN >= 3500")
+
+    input_shape, grad_output_shape = common_config[0], common_config[1]
+    weight_shape = [grad_output_shape[1], input_shape[1], *common_config[2]]
+
+    weight = torch.randn(weight_shape, dtype=dtype)
+    input_ = torch.randn(input_shape, dtype=dtype)
+    grad_output = torch.randn(grad_output_shape, dtype=dtype)
+
+    test = testing.OpTest(
+        func=torch.ops.aten.convolution_backward,
+        # Same tolerance as torch/inductor's test_conv2d_backward_parametrized;
+        # the reported bug was ~100x larger than this.
+        comparators=testing.DefaultComparator(abs_diff=3e-4, rel_diff=1e-3),
+    )
+    inputs = [
+        grad_output,
+        input_,
+        weight,
+        [grad_output_shape[1]],
+        common_config[3],  # stride
+        common_config[4],  # padding
+        common_config[5],  # dilation
+        False,
+        [0, 0],
+        common_config[6],  # groups
+        [True, True, True],
     ]
     getattr(test, get_test_method(dtype))(inputs=inputs)
 
