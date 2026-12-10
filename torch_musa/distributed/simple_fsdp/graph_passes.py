@@ -86,6 +86,8 @@ class SimpleFSDPGraphConfig:
     cpu_offload_min_bytes: int = 4096
     cpu_offload_gpu_budget_gb: float = 0.0
     module_bucket_plans: Sequence[str | Sequence[str]] | None = None
+    rs_max_inflight: int = -1
+    offload_layer_boundaries: bool = False
 
     def __post_init__(self) -> None:
         if self.memory_policy not in {"default", "sac_and_offload"}:
@@ -102,6 +104,14 @@ class SimpleFSDPGraphConfig:
             )
         if self.enable_fsdp_dense_region_overlap and not self.enable_fsdp_bucketing:
             raise ValueError("Dense-region overlap requires enable_fsdp_bucketing=True")
+        if (
+            not isinstance(self.rs_max_inflight, int)
+            or isinstance(self.rs_max_inflight, bool)
+            or self.rs_max_inflight < -1
+        ):
+            raise ValueError("rs_max_inflight must be an integer >= -1")
+        if not isinstance(self.offload_layer_boundaries, bool):
+            raise ValueError("offload_layer_boundaries must be a boolean")
         if (
             not isinstance(self.reshard_keep_last_n_layers, int)
             or isinstance(self.reshard_keep_last_n_layers, bool)
@@ -384,6 +394,7 @@ def _annotate_reduce_grad_path(gradient: fx.Node, parameter_fqn: str) -> None:
             custom = node.meta.get("custom")
             custom = dict(custom) if isinstance(custom, dict) else {}
             custom.setdefault("module_fqn", module_fqn)
+            custom.setdefault("fsdp_param_fqn", parameter_fqn)
             node.meta["custom"] = custom
             continue
         pending.extend(node.all_input_nodes)
@@ -1134,6 +1145,7 @@ def tag_activation_remat_policy_pass(
     *,
     activation_recompute_layers: int | None = None,
     memory_policy: Literal["default", "sac_and_offload"] = "default",
+    offload_layer_boundaries: bool = False,
 ) -> fx.GraphModule:
     """Apply TorchTitan-style save/recompute tags before offload and remat."""
     del example_inputs
@@ -1214,7 +1226,11 @@ def tag_activation_remat_policy_pass(
             continue
         if _is_resharded_all_gather_node(node):
             continue
-        if memory_policy == "sac_and_offload" and not _is_sac_reload_target(node):
+        if (
+            memory_policy == "sac_and_offload"
+            and not offload_layer_boundaries
+            and not _is_sac_reload_target(node)
+        ):
             continue
         node_scope = _layer_scope(node)
         for user in node.users:
@@ -1630,6 +1646,7 @@ def apply_foundational_passes(
                     tag_activation_remat_policy_pass,
                     activation_recompute_layers=graph_config.activation_recompute_layers,
                     memory_policy=graph_config.memory_policy,
+                    offload_layer_boundaries=graph_config.offload_layer_boundaries,
                 ),
                 partial(
                     tag_all_offloadable_activations,
@@ -1715,6 +1732,7 @@ def apply_foundational_passes(
                     if graph_config.reshard_after_forward
                     else 0
                 ),
+                rs_max_inflight=graph_config.rs_max_inflight,
                 strict=True,
             )
     if use_cpu_offload:
