@@ -1,0 +1,54 @@
+diff --git a/torch/nn/attention/varlen.py b/torch/nn/attention/varlen.py
+--- a/torch/nn/attention/varlen.py
++++ b/torch/nn/attention/varlen.py
+@@ -157,6 +157,27 @@
+     - logsumexp shape: (num_heads, total_q)
+     """
+     window_size = _normalize_window_size(window_size)
++
++    if query.device.type == "musa":
++        # Run the ATen parameter checks through FakeTensor dispatch.
++        torch.ops.aten._flash_attention_forward(
++            query,
++            key,
++            value,
++            cu_seq_q,
++            cu_seq_k,
++            max_q,
++            max_k,
++            0.0,
++            is_causal,
++            False,
++            scale=scale,
++            window_size_left=window_size[0],
++            window_size_right=window_size[1],
++            seqused_k=seqused_k,
++            block_table=block_table,
++            num_splits=num_splits,
++        )
+ 
+     # Output has same shape as query
+     output = torch.empty_like(query)
+@@ -246,7 +267,7 @@
+         output (Tensor): Output tensor from attention computation; shape :math:`(T_q, H_q, D)`.
+ 
+         If ``return_aux`` is not None and ``return_aux.lse`` is True:
+-            lse (Tensor): Log-sum-exp of attention scores; shape :math:`(T_q, H_q)`.
++            lse (Tensor): Log-sum-exp of attention scores; shape :math:`(H_q, T_q)`.
+ 
+     Shape legend:
+         - :math:`N`: Batch size
+@@ -595,6 +616,13 @@
+     """
+     window_size = _normalize_window_size(window_size)
+ 
++    if query.device.type == "musa":
++        for bound in window_size:
++            torch._check(
++                bound < 0,
++                lambda: "window attention on MUSA is supported for inference only.",
++            )
++
+     grad_query = torch.empty_like(query)
+     grad_key = torch.empty_like(key)
+     grad_value = torch.empty_like(value)

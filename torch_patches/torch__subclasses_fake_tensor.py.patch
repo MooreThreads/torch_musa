@@ -1,0 +1,18 @@
+diff --git a/torch/_subclasses/fake_tensor.py b/torch/_subclasses/fake_tensor.py
+--- a/torch/_subclasses/fake_tensor.py
++++ b/torch/_subclasses/fake_tensor.py
+@@ -1808,6 +1808,14 @@
+             # whether we're tracing or not.
+             is_tracing,
+         ]
++        # The MUSA FlashAttention fake rule validates options based on grad mode.
++        if (
++            func is aten._flash_attention_forward.default
++            and args
++            and isinstance(args[0], FakeTensor)
++            and args[0].fake_device.type == "musa"
++        ):
++            key_values.append(torch.is_grad_enabled())
+         if state.known_symbols:
+             # If there are symbols then include the epoch - this is really more
+             # of a Shape env var which lives on the FakeTensorMode.

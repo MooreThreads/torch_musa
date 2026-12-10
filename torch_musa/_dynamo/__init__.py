@@ -10,6 +10,7 @@ from .device_interface import (
 from .variables.torch import *
 from .trace_rules import _apply_dynamo_trace_rules_patches
 from .backend import musagraphs
+from . import fake_impls as _fake_impls  # noqa: F401
 
 _apply_dynamo_trace_rules_patches()
 
