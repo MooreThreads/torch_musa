@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any
 
 import torch
@@ -13,6 +15,7 @@ from torch.distributed.fsdp._common_utils import (
     collect_grad_tensors,
     replace_grad_tensors,
 )
+from torch.distributed.tensor import DTensor
 from torch.fx.traceback import annotate
 
 from .graph_passes import PARAMETER_GRADIENT_FQNS_META
@@ -38,6 +41,38 @@ def _trainable_param_items(
         for name, param in module.named_parameters(remove_duplicate=False)
         if param.requires_grad
     ]
+
+
+def _aliased_gradients(
+    module: nn.Module, params: list[torch.Tensor], gradients: list[torch.Tensor]
+) -> set[int]:
+    """Identify unsafe writes while allowing disjoint slices of the same RS bucket."""
+    buckets = defaultdict(list)
+    for index, param in enumerate(params):
+        if isinstance(param.grad, DTensor):
+            local = param.grad._local_tensor
+            if local.layout == torch.strided:
+                buckets[local.untyped_storage()].append((index, local))
+    if not buckets:
+        return set()
+
+    unsafe = set()
+    for tensor in chain(module.parameters(), module.buffers(), gradients):
+        local = tensor._local_tensor if isinstance(tensor, DTensor) else tensor
+        if local is not None and local.layout == torch.strided:
+            unsafe.update(
+                index for index, _ in buckets.pop(local.untyped_storage(), ())
+            )
+    for group in buckets.values():
+        if len(group) < 2:
+            continue
+        end = 0
+        for _, tensor in sorted(group, key=lambda item: item[1].data_ptr()):
+            if not tensor.is_contiguous() or tensor.data_ptr() < end:
+                unsafe.update(index for index, _ in group)
+                break
+            end = tensor.data_ptr() + tensor.nbytes
+    return unsafe
 
 
 def _compute_annotated_parameter_gradients(
@@ -234,17 +269,37 @@ class SimpleFSDPForwardBackwardTracer:
             **kwargs,
         )
         loss, *gradients = outputs
+        self.accumulate_parameter_gradients(gradients)
+        return loss
+
+    def accumulate_parameter_gradients(self, gradients: list[torch.Tensor]) -> None:
+        """Publish synchronized gradients, reusing compatible optimizer-visible shards."""
         params = [param for _, param in _trainable_param_items(self.module)]
         if len(params) != len(gradients):
             raise RuntimeError(
                 f"traced graph returned {len(gradients)} gradients for "
                 f"{len(params)} trainable parameters"
             )
-        for param, gradient in zip(params, gradients, strict=True):
+        unsafe = _aliased_gradients(self.module, params, gradients)
+        for index, (param, gradient) in enumerate(zip(params, gradients, strict=True)):
             if gradient is None:
                 continue
-            param.grad = gradient if param.grad is None else param.grad + gradient
-        return loss
+            previous = param.grad
+            if previous is None:
+                param.grad = gradient
+            elif (
+                index not in unsafe
+                and isinstance(previous, DTensor)
+                and isinstance(gradient, DTensor)
+                and previous._spec == gradient._spec
+                and not any(placement.is_partial() for placement in previous.placements)
+                and previous._local_tensor.layout == torch.strided
+                and previous._local_tensor.is_contiguous()
+                and not (previous.requires_grad or gradient.requires_grad)
+            ):
+                previous.add_(gradient)
+            else:
+                param.grad = previous + gradient
 
 
 __all__ = [

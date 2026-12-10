@@ -59,13 +59,27 @@ _FSDP_BUCKET_META = "fsdp_bucket"
 
 
 def get_fsdp_param_module_order(state_fqns: list[str]) -> dict[str, int]:
-    """Return first-seen module order."""
+    """Keep AG module order and pack RS parameters in FSDP2's DFS postorder."""
     order: dict[str, int] = {}
-    for fqn in state_fqns:
-        if "." not in fqn:
-            continue
-        module_fqn = fqn.rsplit(".", 1)[0]
-        order.setdefault(module_fqn, len(order))
+    children: dict[str, OrderedSet[str]] = defaultdict(OrderedSet)
+    params: dict[str, list[str]] = defaultdict(list)
+    for index, fqn in enumerate(state_fqns):
+        module = fqn.rpartition(".")[0]
+        if module:
+            order.setdefault(module, index)
+        params[module].append(fqn)
+        while module:
+            parent = module.rpartition(".")[0]
+            children[parent].add(module)
+            module = parent
+
+    def postorder(module: str) -> Iterable[str]:
+        for child in children[module]:
+            yield from postorder(child)
+        yield from params[module]
+
+    for index, fqn in enumerate(postorder("")):
+        order.setdefault(fqn, index)
     return order
 
 
@@ -83,8 +97,9 @@ class FSDPParamOrderBucketer(ManualOverlapPreservingBucketer):
 
     def _param_order_key(self, node: fx.Node) -> tuple[int, int]:
         custom = node.meta.get("custom", {})
-        module_fqn = custom.get(_MODULE_FQN)
-        param_idx = self.fsdp_param_module_order.get(module_fqn, len(self.node_idx))
+        order = self.fsdp_param_module_order
+        module_idx = order.get(custom.get(_MODULE_FQN), len(self.node_idx))
+        param_idx = order.get(custom.get("fsdp_param_fqn"), module_idx)
         return (param_idx, self.node_idx[node])
 
     def _hoist_all_gather_inputs(self, coll_nodes: list[fx.Node]) -> None:
@@ -1156,6 +1171,7 @@ def schedule_fsdp_comms_to_dense_regions_pass(
     n_layers: int,
     transformer_bucket_counts_by_layer: dict[int, int] | None = None,
     keep_last_n_layers: int = 0,
+    rs_max_inflight: int = -1,
     strict: bool = False,
 ) -> torch.fx.GraphModule:
     """Schedule bucketed FSDP comms to overlap with dense compute regions.
@@ -1177,7 +1193,8 @@ def schedule_fsdp_comms_to_dense_regions_pass(
       AG(N-1) launch at start of top-level backward dense compute when present.
       RS(i) launch in dense_bwd(i-1), for i > 0, after its gradient input is ready.
       RS(0) is left to the original bucketing schedule.
-      RS waits and pure output-unpack users are sunk to the graph tail.
+      RS waits, output unpacking and safe accumulation chains sink to the graph
+      tail by default. A positive layer window only moves pure output chains.
 
     Embedding buckets are left to the upstream bucketer. The top-level norm/lm_head
     bucket is treated as the edge after transformer block N-1.
@@ -1201,12 +1218,13 @@ def schedule_fsdp_comms_to_dense_regions_pass(
 
     order = {node: i for i, node in enumerate(gm.graph.nodes)}
 
+    rs_op = torch.ops._c10d_functional.reduce_scatter_tensor.default
     _FSDP_INFRA_OPS = {
         torch.ops.bucketing._pre_bucket_all_gather.default,
         torch.ops.bucketing._pre_bucket_reduce_scatter.default,
         torch.ops._c10d_functional.all_gather_into_tensor.default,
         torch.ops._c10d_functional.all_gather_into_tensor_out.default,
-        torch.ops._c10d_functional.reduce_scatter_tensor.default,
+        rs_op,
         torch.ops.aten.slice.Tensor,
     }
     _FSDP_WAIT_OUTPUT_OPS = {
@@ -1222,6 +1240,9 @@ def schedule_fsdp_comms_to_dense_regions_pass(
         torch.ops.aten.view.dtype,
     }
 
+    if rs_max_inflight < -1:
+        raise ValueError("rs_max_inflight must be >= -1")
+    output = next(node for node in gm.graph.nodes if node.op == "output")
     wait_closures_sunk = 0
 
     def _is_allowed_wait_tail_node(
@@ -1233,6 +1254,8 @@ def schedule_fsdp_comms_to_dense_regions_pass(
             return True, None
         if node.target is not torch.ops.aten.add_.Tensor:
             return False, f"{wait.name} has non-output user {node.name} ({node.target})"
+        if rs_max_inflight > 0:
+            return False, None
 
         mutated_arg = node.args[0] if node.args else None
         if not isinstance(mutated_arg, fx.Node):
@@ -1288,8 +1311,10 @@ def schedule_fsdp_comms_to_dense_regions_pass(
                 return target
         return None
 
-    def _sink_output_only_wait_closure(wait: fx.Node) -> tuple[bool, str | None]:
-        """Sink an RS wait and tail-only output/grad-accum users."""
+    def _sink_output_only_wait_closure(
+        wait: fx.Node, anchor_after: fx.Node | None = None
+    ) -> tuple[bool, str | None]:
+        """Sink eligible RS waits and their users to the tail or a dense anchor."""
         closure: set[fx.Node] = set()
         work = [wait]
         while work:
@@ -1305,9 +1330,18 @@ def schedule_fsdp_comms_to_dense_regions_pass(
                 if user.op == "output" or user in closure:
                     continue
                 work.append(user)
-        output = next(node for node in gm.graph.nodes if node.op == "output")
+        target = output
+        if anchor_after is not None and all(
+            dep <= anchor_after
+            for node in closure
+            for dep in node.all_input_nodes
+            if dep not in closure
+        ):
+            target = anchor_after.next
+            while target in closure:
+                target = target.next
         for n in sorted(closure, key=lambda node: order.get(node, 0)):
-            output.prepend(n)
+            target.prepend(n)
         return True, None
 
     def _move_chain_before(launch: fx.Node, target: fx.Node) -> tuple[bool, list[str]]:
@@ -1377,6 +1411,8 @@ def schedule_fsdp_comms_to_dense_regions_pass(
         dense_region: list[fx.Node],
         description: str,
     ) -> None:
+        if rs_max_inflight == 0 and launch.target is rs_op:
+            return
         if not dense_region:
             blockers.append(f"{description}: no dense target region")
             return
@@ -1443,17 +1479,32 @@ def schedule_fsdp_comms_to_dense_regions_pass(
         )
 
     failed_moves: list[str] = []
+    pinned_launches: set[fx.Node] = set()
     for comm in all_comms:
-        if comm.kind != "rs":
+        if comm.kind != "rs" or rs_max_inflight == 0:
             continue
-        moved_wait, reason = _sink_output_only_wait_closure(comm.wait)
+        anchor_after = None
+        if (
+            comm.logical_index is not None
+            and 0 < rs_max_inflight <= comm.logical_index < n_layers
+        ):
+            dense = regions[comm.logical_index - rs_max_inflight]["bwd_dense"]
+            if dense:
+                anchor_after = dense[-1]
+        moved_wait, reason = _sink_output_only_wait_closure(
+            comm.wait, anchor_after=anchor_after
+        )
         wait_closures_sunk += int(moved_wait)
-        if not moved_wait and strict:
+        if not moved_wait and rs_max_inflight > 0:
+            pinned_launches.add(comm.launch)
+        if reason is not None and strict:
             failed_moves.append(
                 f"RS wait sink for {comm.plan_fqns!r} {comm.wait.name}: {reason}"
             )
 
     for launch, target, description in moves:
+        if launch in pinned_launches:
+            continue
         # Recompute order before each move to account for prior moves.
         order = {node: i for i, node in enumerate(gm.graph.nodes)}
         moved_chain, reasons = _move_chain_before(launch, target)

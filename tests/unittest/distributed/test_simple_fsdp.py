@@ -3,12 +3,15 @@
 import torch
 from torch import nn
 from torch.distributed.device_mesh import init_device_mesh
-from torch.distributed.tensor import DTensor
+from torch.distributed.tensor import DTensor, Replicate, Shard
 
 from torch_musa.distributed.simple_fsdp import (
     MixedPrecisionPolicy,
     SimpleFSDPConfig,
     apply_simple_fsdp,
+)
+from torch_musa.distributed.simple_fsdp.step_trace import (
+    SimpleFSDPForwardBackwardTracer,
 )
 from torch_musa.testing.common_dist import MultiProcessingTest
 
@@ -82,3 +85,27 @@ class TestSimpleFSDP(MultiProcessingTest):
     def test_sharded_update(self):
         """AG/RS preserves the expected sharded parameter update."""
         self._check_mode("fully_shard")
+
+    def test_accumulate_sharded_grads(self):
+        """Reuse compatible gradient shards but not redistributed ones."""
+        device = "musa" if torch.musa.is_available() else "cpu"
+        mesh = init_device_mesh(device, (1, self.world_size))
+        placements = (Replicate(), Shard(0))
+        gradient = DTensor.from_local(torch.ones(4, device=device), mesh, placements)
+        module = nn.Module()
+        module.weight = nn.Parameter(gradient.clone())
+        tracer = SimpleFSDPForwardBackwardTracer(module, module)
+        tracer.accumulate_parameter_gradients([gradient])
+        first = module.weight.grad
+        tracer.accumulate_parameter_gradients([gradient.clone()])
+        assert module.weight.grad is first
+        expected = torch.full((4,), 2.0, device=device)
+        torch.testing.assert_close(first.to_local(), expected)
+        tracer.accumulate_parameter_gradients(
+            [first.redistribute(placements=(Replicate(), Replicate()))]
+        )
+        assert module.weight.grad is not first
+        torch.testing.assert_close(first.to_local(), expected)
+        torch.testing.assert_close(
+            module.weight.grad.full_tensor(), 2 * expected.repeat(self.world_size)
+        )

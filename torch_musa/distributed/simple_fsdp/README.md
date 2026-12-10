@@ -193,6 +193,8 @@ not import-time environment switches.
 | `enable_fsdp_bucketing` | `True` | Joint collective bucketing and communication prefetch. |
 | `module_bucket_plans` | `None` | Optional explicit bucket scopes. Each entry is one module FQN or a sequence of FQNs sharing a bucket. Overrides name-based inference and is shared by bucketing and overlap scheduling. |
 | `enable_fsdp_dense_region_overlap` | `True` | Schedule communication into legal dense-computation windows. Requires bucketing and recognized layer metadata. |
+| `rs_max_inflight` | `-1` | Reduce-scatter wait scheduling window for dense overlap. `-1` sinks eligible waits to the graph tail, `0` keeps the bucketer schedule, and positive values specify a backward-layer window. |
+| `offload_layer_boundaries` | `False` | With `memory_policy="sac_and_offload"`, save additional layer-boundary hidden activations for offload. Normal SAC targets are unchanged. |
 | `offload_saved_fsdp_unshard_slices` | `False` | Offload saved unsharded parameter values for backward reload. Requires `memory_policy="sac_and_offload"`, `reshard_after_forward=False`, and graph-owned rematerialization. |
 | `cpu_offload_prefetch_n_layers` | `1` | Backward H2D reload lookahead in layers. `0` disables this scheduling pass; positive values place reload before the target layer's first legal dense node, after its AG boundary when present. |
 | `cpu_offload_defer_n_layers` | `1` | Forward D2H lifetime-wait deferral in layers. `0` places waits at the source layer's end; positive values use a later layer end, subject to dependencies and consumers. Does not delay launching D2H itself. |
