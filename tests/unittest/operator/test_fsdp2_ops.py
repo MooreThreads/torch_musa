@@ -7,7 +7,6 @@ from functools import reduce
 import torch
 from torch_musa import testing
 
-
 # used by torch.ops.fsdp.split_with_sizes_copy
 # fmt: off
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
@@ -93,3 +92,49 @@ def test_chunk_cat(configs, dtype, test_out):
 
     if test_out:
         assert out_gpu.data_ptr() == output_tensor_gpu.data_ptr()
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("test_out", [False, True])
+def test_chunk_cat_noncontiguous_input(test_out):
+    device = torch.device("musa", torch.musa.current_device())
+    transposed = (
+        torch.arange(1, 13, dtype=torch.float16, device=device)
+        .reshape(2, 2, 3)
+        .transpose(-2, -1)
+    )
+    contiguous = torch.tensor([[13, 14], [15, 16]], dtype=torch.float16, device=device)
+    expected = torch.tensor(
+        [[1, 4, 2, 5, 3, 6, 13, 14], [7, 10, 8, 11, 9, 12, 15, 16], [0] * 8],
+        dtype=torch.float16,
+    )
+
+    out = torch.empty_like(expected, device=device) if test_out else None
+    result = torch._chunk_cat([transposed, contiguous], dim=0, num_chunks=3, out=out)
+
+    torch.testing.assert_close(result.cpu(), expected, rtol=0, atol=0)
+    if test_out:
+        assert result.data_ptr() == out.data_ptr()
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize(("src_offset", "out_offset"), [(0, 0), (1, 0), (0, 1)])
+def test_chunk_cat_vector_copy_bounds(src_offset, out_offset):
+    device = torch.device("musa", torch.musa.current_device())
+    num_chunks, chunk_width = 3, 271
+    numel = num_chunks * chunk_width
+    expected = torch.arange(numel, dtype=torch.int64).view(num_chunks, chunk_width)
+
+    # Leave a guard element inside each allocation after the logical tensor.
+    source = torch.arange(-src_offset, numel + 1, dtype=torch.int64, device=device)
+    input_tensor = source[src_offset:-1].view_as(expected)
+    storage = torch.full((out_offset + numel + 1,), -1, dtype=torch.int64, device=device)
+    out = storage[out_offset:-1].view_as(expected)
+
+    torch._chunk_cat([input_tensor], dim=0, num_chunks=num_chunks, out=out)
+
+    actual = storage.cpu()
+    assert actual[-1].item() == -1
+    if out_offset:
+        assert actual[0].item() == -1
+    torch.testing.assert_close(actual[out_offset:-1].view_as(expected), expected, rtol=0, atol=0)

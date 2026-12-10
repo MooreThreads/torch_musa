@@ -314,7 +314,8 @@ __device__ __inline__ void copy_chunk_with_pad(
       1,
       align_off,
       aligned_size);
-  int64_t align_end = align_off + aligned_size;
+  int64_t align_end = align_off +
+      (aligned_size / OUTPUT_BYTES_PER_THREAD) * OUTPUT_BYTES_PER_THREAD;
 
   // 1. copy datas at aligned region
   for (int64_t i = align_off + thread_idx * OUTPUT_BYTES_PER_THREAD;
@@ -415,7 +416,7 @@ static __global__ void chunk_cat_musa_kernel(
 bool all_contiguous(TensorList tensors) {
   bool contiguous = true;
   for (const auto& t : tensors) {
-    contiguous &= t.is_non_overlapping_and_dense();
+    contiguous &= t.is_contiguous();
   }
   return contiguous;
 }
