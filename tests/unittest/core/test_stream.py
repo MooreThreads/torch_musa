@@ -65,6 +65,37 @@ def _check_pending_waits(kind):
     assert [out.item() for out in outputs] == [17, 17]
 
 
+def _check_cyclic_wait_stream():
+    producer = torch.musa.Stream()
+    consumer = torch.musa.Stream()
+
+    entered, resume, expired = (threading.Event() for _ in range(3))
+    host_fn = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+    @host_fn
+    def hold_producer(_):
+        entered.set()
+        if not resume.wait(15):
+            expired.set()
+
+    launch = ctypes.CDLL("libmusart.so").musaLaunchHostFunc
+    launch.argtypes = [ctypes.c_void_p, host_fn, ctypes.c_void_p]
+    assert launch(producer.musa_stream, hold_producer, None) == 0
+    try:
+        assert entered.wait(10)
+        consumer.wait_stream(producer)
+
+        # The first temporary wait event must not be recycled here. If it is,
+        # its earlier consumer wait is redirected behind this new record and
+        # forms a producer <-> consumer cycle.
+        producer.wait_stream(consumer)
+    finally:
+        resume.set()
+        producer.synchronize()
+        consumer.synchronize()
+    assert not expired.is_set()
+
+
 @pytest.mark.parametrize("kind", ["musa_event", "torch_event", "wait_stream"])
 def test_pending_event_destroy_after_stream_wait(kind):
     """Isolate a stalled device wait so pytest itself cannot hang."""
@@ -73,5 +104,17 @@ def test_pending_event_destroy_after_stream_wait(kind):
     subprocess.run([sys.executable, __file__, kind], check=True, timeout=60)
 
 
+def test_wait_stream_pending_event_not_recycled():
+    """A pending edge wait must not be redirected into a dependency cycle."""
+    if not torch_musa.is_available():
+        pytest.skip("MUSA device is required")
+    subprocess.run(
+        [sys.executable, __file__, "cyclic_wait_stream"], check=True, timeout=60
+    )
+
+
 if __name__ == "__main__":
-    _check_pending_waits(sys.argv[1])
+    if sys.argv[1] == "cyclic_wait_stream":
+        _check_cyclic_wait_stream()
+    else:
+        _check_pending_waits(sys.argv[1])

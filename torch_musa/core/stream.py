@@ -2,6 +2,8 @@
 
 # pylint: disable=invalid-name, R1705, E1123, E1120, C0325, W0621, W0622, W0222, W0246
 import ctypes
+from collections import deque
+from threading import Lock
 from typing import Any, Optional
 import torch
 import torch_musa
@@ -13,6 +15,36 @@ from .device import Device as device
 if not hasattr(torch_musa._MUSAC, "_MusaStreamBase"):
     torch_musa._MUSAC.__dict__["_MusaStreamBase"] = _dummy_type("_MusaStreamBase")
     torch_musa._MUSAC.__dict__["_MusaEventBase"] = _dummy_type("_MusaEventBase")
+
+
+_stream_wait_states = {}
+_stream_wait_registry_lock = Lock()
+
+
+def _stream_wait_index(destination):
+    return (
+        destination.device_type,
+        destination.device_index,
+        destination.stream_id,
+    )
+
+
+class _StreamWaitState:
+    def __init__(self):
+        self.events = deque()
+        self.lock = Lock()
+
+
+def _release_completed_events(state):
+    while state.events:
+        try:
+            if not state.events[0].query():
+                break
+        except RuntimeError:
+            # Event.query() is unavailable while a stream is capturing.
+            # Keep the handles and retry on a later wait outside capture.
+            break
+        state.events.popleft()
 
 
 class Stream(torch_musa._MUSAC._MusaStreamBase):
@@ -65,7 +97,19 @@ class Stream(torch_musa._MUSAC._MusaStreamBase):
         Args:
             stream (Stream): a stream to synchronize.
         """
-        self.wait_event(stream.record_event())
+        event = Event()
+        event.record(stream)
+        self.wait_event(event)
+
+        index = _stream_wait_index(self)
+        with _stream_wait_registry_lock:
+            state = _stream_wait_states.get(index)
+            if state is None:
+                state = _StreamWaitState()
+                _stream_wait_states[index] = state
+        with state.lock:
+            state.events.append(event)
+            _release_completed_events(state)
 
     def query(self):
         return super().query()
@@ -172,7 +216,20 @@ class Event(torch_musa._MUSAC._MusaEventBase):
         """
         if stream is None:
             stream = torch_musa.current_stream()
-        super().wait(stream)
+        index = (
+            stream.device_type,
+            stream.device_index,
+            stream.stream_id,
+        )
+        with _stream_wait_registry_lock:
+            state = _stream_wait_states.get(index)
+            if state is None:
+                state = _StreamWaitState()
+                _stream_wait_states[index] = state
+        with state.lock:
+            state.events.append(self)
+            super().wait(stream)
+            _release_completed_events(state)
 
     def query(self):
         """Checks if all work currently captured by event has completed.
@@ -332,6 +389,9 @@ def current_stream(device: Optional[_device_t] = None) -> Stream:
     return Stream(
         stream_id=streamdata[0], device_index=streamdata[1], device_type=streamdata[2]
     )
+
+
+Stream.wait_stream._wait_stream_lifetime_fixed = True
 
 
 def default_stream(device: Optional[_device_t] = None) -> Stream:
