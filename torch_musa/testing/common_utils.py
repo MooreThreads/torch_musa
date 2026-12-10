@@ -27,6 +27,30 @@ import torch_musa
 from torch_musa.core._utils import _get_musa_arch
 
 
+@contextlib.contextmanager
+def tf32_off():
+    """Disable MUDNN and muBLAS TF32 and restore their states on exit."""
+    matmul = torch.backends.musa.matmul
+    old_allow_tf32_matmul = matmul.allow_tf32
+    try:
+        matmul.allow_tf32 = False
+        with torch.backends.mudnn.flags(allow_tf32=False):
+            yield
+    finally:
+        matmul.allow_tf32 = old_allow_tf32_matmul
+
+
+def with_tf32_off(function):
+    """Run a test with TF32 disabled for MUSA convolutions and matmul."""
+
+    @functools.wraps(function)
+    def wrapped(*args, **kwargs):
+        with tf32_off():
+            return function(*args, **kwargs)
+
+    return wrapped
+
+
 def get_musa_arch() -> int:
     return _get_musa_arch()
 

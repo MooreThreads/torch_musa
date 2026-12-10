@@ -397,6 +397,13 @@ Tensor ConvDataBwd(
   CHECK_MUDNN_STATUS(
       c.GetRecommendBackwardDataAlgorithm(h, algo, gin, gout, w),
       "GetRecommendBackwardDataAlgorithm");
+  // Winograd's transforms lose accuracy even in FP32 scalar math mode.
+  // Use GEMM when the caller has explicitly requested full FP32 precision.
+  if (weight.scalar_type() == at::ScalarType::Float &&
+      !GlobalContext().GetAllowTF32()) {
+    algo = ::musa::dnn::Convolution::AlgorithmBwdData::GEMM;
+  }
+
   CHECK_MUDNN_STATUS(
       c.RunBwdData(h, gin, gout, w, algo, InternalMemAlloc), "ConvBwdData");
   return grad_input_t;
