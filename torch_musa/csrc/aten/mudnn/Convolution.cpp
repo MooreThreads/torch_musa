@@ -368,7 +368,7 @@ mudnnStatus_t Convolution::RunFusion(
       "mudnnGetConvolutionForwardWorkspaceSize");
 
   auto ws = maintainer(ws_size);
-  float alpha1 = 1.0f, alpha2 = 0.0f;
+  float alpha1 = 1.0f, alpha2 = add.DataPtr() != nullptr ? 1.0f : 0.0f;
   return mudnnConvolutionBiasActivationForward(
       h,
       &alpha1,
