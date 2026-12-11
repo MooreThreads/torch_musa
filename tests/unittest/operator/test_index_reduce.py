@@ -101,3 +101,40 @@ def test_index_reduce(config, dtype, reduce_type, include_self):
     comparator = testing.DefaultComparator(abs_diff, rel_diff, equal_nan=True)
     test = testing.OpTest(func=torch.index_reduce, input_args=input_data, comparators=comparator)
     test.check_result()
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("num_indices", [2, 4, 16, 17])
+@pytest.mark.parametrize("stride", [0, 2])
+@pytest.mark.parametrize("reduce_type", ["prod", "mean", "amin", "amax"])
+@pytest.mark.parametrize("include_self", [False, True])
+def test_index_reduce_noncontiguous_index(num_indices, stride, reduce_type, include_self):
+    """Verify index_reduce_ and index_reduce respect non-unit index strides."""
+    torch.manual_seed(0)
+    vals = [(i * 5 + 1) % 32 for i in range(num_indices)]
+    if stride == 0:
+        idx_cpu = torch.tensor([vals[0]], dtype=torch.int64).expand(num_indices)
+        idx_musa = torch.tensor([vals[0]], dtype=torch.int64, device="musa").expand(num_indices)
+    else:
+        buf = torch.zeros((num_indices, stride), dtype=torch.int64)
+        buf[:, 0] = torch.tensor(vals, dtype=torch.int64)
+        buf[:, 1] = torch.arange(num_indices, dtype=torch.int64) % 8
+        idx_cpu = buf[:, 0]
+        idx_musa = buf.to("musa")[:, 0]
+    assert idx_cpu.stride() == (stride,)
+    assert idx_musa.stride() == (stride,)
+
+    base_cpu = torch.full((32, 128), 2.0, dtype=torch.float32)
+    src_cpu = torch.randint(1, 5, (num_indices, 128), dtype=torch.float32)
+    src_musa = src_cpu.to("musa")
+    comparator = testing.DefaultComparator(1e-5, 1e-5, equal_nan=True)
+
+    ref = base_cpu.index_reduce(0, idx_cpu, src_cpu, reduce_type, include_self=include_self)
+    out_oo = base_cpu.to("musa").index_reduce(
+        0, idx_musa, src_musa, reduce_type, include_self=include_self
+    )
+    assert comparator(out_oo, ref)
+
+    out_ip = base_cpu.to("musa")
+    out_ip.index_reduce_(0, idx_musa, src_musa, reduce_type, include_self=include_self)
+    assert comparator(out_ip, ref)

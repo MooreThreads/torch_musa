@@ -118,3 +118,114 @@ def test_index_add_special(device):
     testing.DefaultComparator()(
         c_clone, c.index_add_(2, ind_01, torch.empty((0, 1, 2, 0), device=device))
     )
+
+
+def _make_strided_index(num_indices: int, stride: int, idx_dtype: torch.dtype):
+    """Build deterministic 1D CPU/MUSA index tensors with exact stride (0, 2, 3, ...)."""
+    vals = [(i * 7 + 1) % 66 for i in range(num_indices)]
+    if stride == 0:
+        assert num_indices >= 2
+        idx_cpu = torch.tensor([vals[0]], dtype=idx_dtype).expand(num_indices)
+        idx_musa = torch.tensor([vals[0]], dtype=idx_dtype, device="musa").expand(num_indices)
+    else:
+        buf = torch.zeros((num_indices, stride), dtype=idx_dtype)
+        buf[:, 0] = torch.tensor(vals, dtype=idx_dtype)
+        for col in range(1, stride):
+            buf[:, col] = torch.arange(num_indices, dtype=idx_dtype) % 10
+        idx_cpu = buf[:, 0]
+        idx_musa = buf.to("musa")[:, 0]
+    assert idx_cpu.stride() == (stride,)
+    assert idx_musa.stride() == (stride,)
+    return idx_cpu, idx_musa
+
+
+def _run_index_add_strided_case(
+    num_indices: int, stride: int, dtype: torch.dtype, idx_dtype: torch.dtype
+):
+    """Compare CPU vs MUSA index_add / index_add_ for a given index stride."""
+    torch.manual_seed(0)
+    idx_cpu, idx_musa = _make_strided_index(num_indices, stride, idx_dtype)
+    if dtype == torch.bfloat16:
+        comparator = testing.DefaultComparator(5e-2, 5e-3, equal_nan=True)
+    elif dtype.is_floating_point:
+        comparator = testing.DefaultComparator(1e-5, 1e-5, equal_nan=True)
+    else:
+        comparator = testing.DefaultComparator(0, 0)
+
+    for dim in (0, 1):
+        self_shape = (66, 128) if dim == 0 else (64, 66)
+        src_shape = (num_indices, 128) if dim == 0 else (64, num_indices)
+        base_cpu = torch.zeros(self_shape, dtype=dtype)
+        if dtype == torch.bfloat16:
+            src_cpu = torch.randint(-2, 3, src_shape, dtype=dtype) * 0.25
+        elif dtype.is_floating_point:
+            src_cpu = torch.randn(src_shape, dtype=dtype)
+        else:
+            src_cpu = torch.randint(-5, 6, src_shape, dtype=dtype)
+        src_musa = src_cpu.to("musa")
+
+        ref = base_cpu.index_add(dim, idx_cpu, src_cpu)
+        out_oo = base_cpu.to("musa").index_add(dim, idx_musa, src_musa)
+        assert comparator(out_oo, ref)
+
+        out_ip = base_cpu.to("musa")
+        out_ip.index_add_(dim, idx_musa, src_musa)
+        assert comparator(out_ip, ref)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("num_indices", [1, 2, 4, 16, 17, 32])
+@pytest.mark.parametrize("stride", [2, 3])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.int64])
+@pytest.mark.parametrize("idx_dtype", [torch.int64, torch.int32])
+def test_index_add_noncontiguous_index(num_indices, stride, dtype, idx_dtype):
+    """Verify ThreadScan/BlockScan/GridScan all respect non-unit index strides."""
+    _run_index_add_strided_case(num_indices, stride, dtype, idx_dtype)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("num_indices", [2, 4, 16, 17, 32])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.int64])
+@pytest.mark.parametrize("idx_dtype", [torch.int64, torch.int32])
+def test_index_add_expanded_index(num_indices, dtype, idx_dtype):
+    """Verify expanded stride-0 index tensors do not read past index storage."""
+    _run_index_add_strided_case(num_indices, 0, dtype, idx_dtype)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+def test_index_add_and_select_backward_where_noncontiguous():
+    """Verify torch.where(2D) -> index_add_ forward and IndexSelectBackward0 match CPU."""
+    torch.manual_seed(0)
+    ti_cpu = torch.stack([torch.randperm(16)[:4] for _ in range(32)], dim=0)
+    tw_cpu = torch.softmax(torch.randn(32, 4, dtype=torch.float32), dim=-1)
+    x_cpu = torch.randn(32, 128, dtype=torch.float32, requires_grad=True)
+
+    ti_musa = ti_cpu.to("musa")
+    tw_musa = tw_cpu.to("musa")
+    x_musa = x_cpu.detach().to("musa").requires_grad_(True)
+
+    out_cpu = torch.zeros(32, 128, dtype=torch.float32)
+    out_musa = torch.zeros(32, 128, dtype=torch.float32, device="musa")
+    loss_cpu = x_cpu.new_zeros(())
+    loss_musa = x_musa.new_zeros(())
+
+    for eid in range(16):
+        tm_c, sm_c = torch.where(ti_cpu == eid)
+        if tm_c.numel() == 0:
+            continue
+        tm_m, sm_m = torch.where(ti_musa == eid)
+        assert tm_m.numel() <= 16
+
+        sel_c = x_cpu.index_select(0, tm_c) * tw_cpu[tm_c, sm_c].unsqueeze(-1)
+        sel_m = x_musa.index_select(0, tm_m) * tw_musa[tm_m, sm_m].unsqueeze(-1)
+        out_cpu.index_add_(0, tm_c, sel_c.detach())
+        out_musa.index_add_(0, tm_m, sel_m.detach())
+        loss_cpu = loss_cpu + (sel_c**2).sum()
+        loss_musa = loss_musa + (sel_m**2).sum()
+
+    loss_cpu.backward()
+    loss_musa.backward()
+
+    comparator = testing.DefaultComparator(1e-4, 1e-4)
+    assert comparator(out_musa, out_cpu)
+    assert comparator(x_musa.grad, x_cpu.grad)
