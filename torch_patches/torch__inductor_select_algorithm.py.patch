@@ -1,0 +1,47 @@
+diff --git a/torch/_inductor/select_algorithm.py b/torch/_inductor/select_algorithm.py
+--- a/torch/_inductor/select_algorithm.py
++++ b/torch/_inductor/select_algorithm.py
+@@ -2847,6 +2847,7 @@
+         tma_load_for_template_epilogue: bool = False,
+         transpose_discontiguous_tensor_descriptors_override: bool | None = None,
+         triton_meta: dict[str, Any] | None = None,
++        triton_compile_options: dict[str, Any] | None = None,
+         **kwargs,
+     ):
+         """This function generates a TritonTemplateCaller
+@@ -2874,6 +2875,35 @@
+ 
+         if call_sizes is None:
+             call_sizes = layout.size
++
++        if triton_compile_options is not None:
++            if not isinstance(triton_compile_options, dict) or not all(
++                isinstance(key, str) for key in triton_compile_options
++            ):
++                raise TypeError("triton_compile_options must be a dict with string keys")
++            reserved = {
++                "num_warps",
++                "num_stages",
++                "num_ctas",
++                "num_consumer_groups",
++                "num_buffers_warp_spec",
++                "launch_cooperative_grid",
++                "launch_pdl",
++                "arch",
++                "warp_size",
++                "backend_name",
++            }
++            if conflicts := reserved.intersection(triton_compile_options):
++                raise ValueError(
++                    "triton_compile_options cannot override launch or target options: "
++                    f"{sorted(conflicts)}. Use the existing launch/target configuration instead."
++                )
++            if triton_compile_options:
++                # Keep compile options out of template constexprs, but in codegen/cache identity.
++                triton_meta = {
++                    **(triton_meta or {}),
++                    "triton_compile_options": dict(sorted(triton_compile_options.items())),
++                }
+ 
+         result = self.generate_and_load(
+             input_nodes,

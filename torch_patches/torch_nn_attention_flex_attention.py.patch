@@ -1,0 +1,30 @@
+diff --git a/torch/nn/attention/flex_attention.py b/torch/nn/attention/flex_attention.py
+--- a/torch/nn/attention/flex_attention.py
++++ b/torch/nn/attention/flex_attention.py
+@@ -128,6 +128,13 @@
+     """
+ 
+     # Performance tuning options
++
++    triton_compile_options: NotRequired[dict[str, Any]]
++    """Backend-specific options passed to Triton's compiler, rather than kernel constexprs.
++    For example, ``{"enable_fp_fusion": False}``. Unknown options are rejected by the
++    selected backend. Launch and target options such as ``num_warps`` and ``num_stages``
++    must use the existing settings outside this dictionary. Defaults are unchanged.
++    Like other kernel options, this supports ``fwd_`` and ``bwd_`` prefixes."""
+ 
+     num_warps: NotRequired[int]
+     """Number of warps to use in the CUDA kernel. Higher values may improve performance
+@@ -2088,10 +2095,10 @@
+         raise NotImplementedError(
+             "FlexAttention does not support backward on MPS. Please set the input requires_grad to False or use another device."
+         )
+-    supported_devices = {"cuda", "cpu", "xpu", "hpu", "mps"}
++    supported_devices = {"cuda", "cpu", "xpu", "hpu", "mps", "musa"}
+     if query.device.type not in supported_devices:
+         raise ValueError(
+-            "FlexAttention is only supported on CUDA, CPU, HPU, or MPS devices. "
++            "FlexAttention is only supported on MUSA, CUDA, CPU, HPU, or MPS devices. "
+             f"Found input tensors on {query.device.type} device."
+         )
+ 

@@ -1,0 +1,13 @@
+diff --git a/torch/_inductor/kernel/flex/flex_decoding.py b/torch/_inductor/kernel/flex/flex_decoding.py
+index ac26e31..58ce891 100644
+--- a/torch/_inductor/kernel/flex/flex_decoding.py
++++ b/torch/_inductor/kernel/flex/flex_decoding.py
+@@ -125,7 +125,7 @@ def get_split_k(B: int, H: int, Mk: int) -> int:
+     if torch.xpu.is_available():
+         num_SM = torch.xpu.get_device_properties("xpu").gpu_subslice_count
+     else:
+-        num_SM = torch.cuda.get_device_properties("cuda").multi_processor_count
++        num_SM = torch.musa.get_device_properties("musa").multi_processor_count
+     bh = max(B * H, 1)  # NOTE: Handle B*h=0 case
+     assert isinstance(bh, (int, sympy.Integer)), "B and H must be concrete integers"
+     split_k = num_SM // bh * 2  # Each SM should at least get one block.

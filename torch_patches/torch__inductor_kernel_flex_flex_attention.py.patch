@@ -1,0 +1,27 @@
+diff --git a/torch/_inductor/kernel/flex/flex_attention.py b/torch/_inductor/kernel/flex/flex_attention.py
+index cb11e89..6c9eb81 100644
+--- a/torch/_inductor/kernel/flex/flex_attention.py
++++ b/torch/_inductor/kernel/flex/flex_attention.py
+@@ -12,6 +12,7 @@ from typing import Any, cast, TYPE_CHECKING
+ import sympy
+ 
+ import torch
++from torch._dynamo.device_interface import get_interface_for_device
+ from torch._inductor.virtualized import V
+ from torch.nn.attention.flex_attention import _Backend
+ from torch.utils._sympy.functions import FloorDiv, Mod
+@@ -440,6 +441,14 @@ def flex_attention(
+         if cur_kernel_options["USE_TMA"] and not can_use_tma(query, key, value):
+             cur_kernel_options["USE_TMA"] = False
+ 
++        # PH1 uses shared SH descriptor registers; PH1S and later use SL.
++        device = query.get_device()
++        cur_kernel_options["PH1_UNIFORM_TME_DESC"] = (
++            cur_kernel_options["USE_TMA"]
++            and device.type == "musa"
++            and get_interface_for_device(device).get_compute_capability(device) == 31
++        )
++
+         cur_kernel_options.setdefault("BLOCK_M", conf.block_m)
+         cur_kernel_options.setdefault("BLOCK_N", conf.block_n)
+         # Blocksparse options
