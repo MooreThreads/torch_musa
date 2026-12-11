@@ -1,0 +1,20 @@
+diff --git a/torch/utils/_triton.py b/torch/utils/_triton.py
+index 087de27..891a3ce 100644
+--- a/torch/utils/_triton.py
++++ b/torch/utils/_triton.py
+@@ -114,13 +114,12 @@ def has_triton_tma_device() -> bool:
+         import torch
+ 
+         if (
+-            torch.cuda.is_available()
+-            and torch.cuda.get_device_capability() >= (9, 0)
++            torch.musa.is_available()
+             and not torch.version.hip
+         ) or torch.xpu.is_available():
+             # old API
+             try:
+-                from triton.language.extra.cuda import (  # noqa: F401
++                from triton.language.extra.musa import (  # noqa: F401
+                     experimental_device_tensormap_create1d,
+                     experimental_device_tensormap_create2d,
+                 )

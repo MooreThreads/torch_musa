@@ -1,0 +1,57 @@
+diff --git a/torch/_inductor/kernel/flex/templates/common.py.jinja b/torch/_inductor/kernel/flex/templates/common.py.jinja
+index c4c6b43..74754f8 100644
+--- a/torch/_inductor/kernel/flex/templates/common.py.jinja
++++ b/torch/_inductor/kernel/flex/templates/common.py.jinja
+@@ -25,10 +25,19 @@ def forward_block_mn(
+     # NB reversed order to since K is transposed
+     kv_base_offset = kv_start + kv_offset
+     {%- if USE_TMA %}
++    {%- if PH1_UNIFORM_TME_DESC | default(false) %}
++    off_zkv = (off_z % {{size("K", 0)}}).to(tl.int32)
++    off_hkv = (off_h.to(tl.uint32) // GQA_SHARED_HEADS).to(tl.int32)
++    k = tl.load_tensor_descriptor(
++        desc_k,
++        [off_zkv, off_hkv, kv_base_offset, 0],
++    ).reshape([BLOCK_N, QK_HEAD_DIM_ROUNDED])
++    {%- else %}
+     k = tl.load_tensor_descriptor(
+         desc_k,
+         [kv_base_offset, 0],
+     )
++    {%- endif %}
+     {%- else %}
+ 
+     # Load K as [BLOCK_N, QK_HEAD_DIM_ROUNDED] then transpose to [QK_HEAD_DIM_ROUNDED, BLOCK_N]
+@@ -47,8 +56,14 @@ def forward_block_mn(
+     # If this is the last block of a non divisible seqlen, we still need to load [BLOCK_M, BLOCK_N] elements,
+     # which is larger than the actual number of elements. To avoid access memory out of bound,
+     # we need to mask out the elements that are out of Q_LEN & KV_LEN.
++    {%- if PH1_UNIFORM_TME_DESC | default(false) %}
++    # Indices are nonnegative; out-of-bounds lanes are discarded after callbacks.
++    m = tl.minimum(offs_m, Q_LEN - 1) if CHECK_BLOCK_BOUNDARY else offs_m
++    n = tl.minimum(offs_n, KV_LEN - 1) if CHECK_BLOCK_BOUNDARY else offs_n
++    {%- else %}
+     m = get_bounded_indices(offs_m, Q_LEN if CHECK_BLOCK_BOUNDARY else None)
+     n = get_bounded_indices(offs_n, KV_LEN if CHECK_BLOCK_BOUNDARY else None)
++    {%- endif %}
+ 
+     {{ modification(
+         subgraph_number=0,
+@@ -125,10 +140,17 @@ def forward_block_mn(
+     # # -- scale and update acc --
+     acc = acc * alpha[:, None]
+     {%- if USE_TMA %}
++    {%- if PH1_UNIFORM_TME_DESC | default(false) %}
++    v = tl.load_tensor_descriptor(
++        desc_v,
++        [off_zkv, off_hkv, kv_base_offset, 0],
++    ).reshape([BLOCK_N, V_HEAD_DIM_ROUNDED])
++    {%- else %}
+     v = tl.load_tensor_descriptor(
+         desc_v,
+         [kv_base_offset, 0],
+     )
++    {%- endif %}
+     {%- else %}
+     # Calculate offsets for V loading - reuse kv_base_offset from K loading
+     offs_v = tl.arange(0, V_HEAD_DIM_ROUNDED)

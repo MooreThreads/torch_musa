@@ -1,0 +1,70 @@
+diff --git a/torch/_inductor/kernel/flex/templates/flex_attention.py.jinja b/torch/_inductor/kernel/flex/templates/flex_attention.py.jinja
+index 74fa146..023f65c 100644
+--- a/torch/_inductor/kernel/flex/templates/flex_attention.py.jinja
++++ b/torch/_inductor/kernel/flex/templates/flex_attention.py.jinja
+@@ -59,15 +59,39 @@
+     k_offset = off_zkv * stride_kz + off_hkv * stride_kh
+     v_offset = off_zkv * stride_vz + off_hkv * stride_vh
+ 
++    {%- if not (USE_TMA and PH1_UNIFORM_TME_DESC) %}
++
+     Q = Q + q_offset
+     K = K + k_offset
+     V = V + v_offset
++    {%- endif %}
+ 
+     # Setting up the TMA descriptors for Q, K, V
+     desc_q = None
+     desc_k = None
+     desc_v = None
+     {%- if USE_TMA %}
++    {%- if PH1_UNIFORM_TME_DESC %}
++    # Keep descriptor contents identical across CTAs, including sequence bounds.
++    desc_q = tl.make_tensor_descriptor(
++        base=Q,
++        shape=[ZQ, HQ, Q_LEN, QK_HEAD_DIM],
++        strides=[stride_qz, stride_qh, stride_qm, 1],
++        block_shape=[1, 1, BLOCK_M, QK_HEAD_DIM_ROUNDED],
++    )
++    desc_k = tl.make_tensor_descriptor(
++        base=K,
++        shape=[ZKV, {{size("K", 1)}}, KV_LEN, QK_HEAD_DIM],
++        strides=[stride_kz, stride_kh, stride_kn, 1],
++        block_shape=[1, 1, BLOCK_N, QK_HEAD_DIM_ROUNDED],
++    )
++    desc_v = tl.make_tensor_descriptor(
++        base=V,
++        shape=[ZKV, {{size("V", 1)}}, KV_LEN, V_HEAD_DIM],
++        strides=[stride_vz, stride_vh, stride_vn, 1],
++        block_shape=[1, 1, BLOCK_N, V_HEAD_DIM_ROUNDED],
++    )
++    {%- else %}
+     desc_q = tl.make_tensor_descriptor(
+         base=Q,
+         shape=[Q_LEN, QK_HEAD_DIM],
+@@ -89,6 +113,7 @@
+         block_shape=[BLOCK_N, V_HEAD_DIM_ROUNDED],
+     )
+     {%- endif %}
++    {%- endif %}
+ 
+     SPARSE_Z = {{size("KV_NUM_BLKS", 0)}}
+     SPARSE_HQ = {{size("KV_NUM_BLKS", 1)}}
+@@ -125,10 +150,17 @@
+     {%- endif %}
+ 
+     {%- if USE_TMA %}
++    {%- if PH1_UNIFORM_TME_DESC %}
++    q = tl.load_tensor_descriptor(
++        desc_q,
++        [off_zq.to(tl.int32), off_hq.to(tl.int32), (q_start * BLOCK_M).to(tl.int32), 0],
++    ).reshape([BLOCK_M, QK_HEAD_DIM_ROUNDED])
++    {%- else %}
+     q = tl.load_tensor_descriptor(
+         desc_q,
+         [(q_start * BLOCK_M).to(tl.int32), 0],
+     )
++    {%- endif %}
+     {%- else %}
+     offs_m = q_start * BLOCK_M + tl.arange(0, BLOCK_M)
+     offs_k = tl.arange(0, QK_HEAD_DIM_ROUNDED)
