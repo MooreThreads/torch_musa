@@ -978,6 +978,16 @@ void IndexReduceFuncMUSAImpl(
   if (musa::detail::canUse32BitIndexMath(result) &&
       musa::detail::canUse32BitIndexMath(source) &&
       musa::detail::canUse32BitIndexMath(index)) {
+    const bool run_non_atomic =
+        (device_major_version >= 3 && numIndices <= 16) ||
+        (device_major_version < 3 && numIndices <= 1024 &&
+         sliceSize >= mp_count * /*maxThreadsPerBlock*/ 1024);
+    const bool run_global_atomic =
+        !run_non_atomic && (device_major_version >= 3 || numIndices > 8192);
+    // ThreadScan and BlockScan read indices.data[srcIndex] directly.
+    // GridScan already uses strides. Keep the temporary alive through launch.
+    const Tensor scan_index = run_global_atomic ? index : index.contiguous();
+
 // index_add and index_reduce share the same core implementation
 #define DISPATCH_NTYPES_IMPL(_, ...)                                           \
   _(__VA_ARGS__, result.scalar_type(), "index_add", [&] {                      \
@@ -993,7 +1003,7 @@ void IndexReduceFuncMUSAImpl(
       int originSourceAddDim = varSourceInfo.collapseDims(dim);                \
                                                                                \
       musa::detail::VariantTensorInfo<index_t, uint32_t> varIndexInfo =        \
-          musa::detail::getTensorInfo<index_t, uint32_t>(index);               \
+          musa::detail::getTensorInfo<index_t, uint32_t>(scan_index);          \
       varIndexInfo.collapseDims();                                             \
                                                                                \
       /* all other dimensions match except dim-th dimension after              \
@@ -1028,12 +1038,6 @@ void IndexReduceFuncMUSAImpl(
           ? (sizeof(scalar_t) <= 2 ? (sizeof(scalar_t) <= 1 ? 16 : 8) : 4)     \
           : 2;                                                                 \
                                                                                \
-      const bool run_non_atomic =                                              \
-          (device_major_version >= 3 && numIndices <= 16) ||                   \
-          (device_major_version < 3 && numIndices <= 1024 &&                   \
-           sliceSize >= mp_count * /*maxThreadsPerBlock*/ 1024);               \
-      const bool run_global_atomic =                                           \
-          !run_non_atomic && (device_major_version >= 3 || numIndices > 8192); \
       if (run_non_atomic) {                                                    \
         if (has_regular_dims && varSourceInfo.dims > 1) {                      \
           int sliceDim = varSourceInfo.dims - 1;                               \
