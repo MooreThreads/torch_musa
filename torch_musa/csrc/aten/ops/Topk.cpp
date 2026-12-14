@@ -40,7 +40,7 @@ bool CanUseWideFp32TopK(
     return false;
   }
   if (self.dim() == 0 || slice_size <= kWideTopKMinWidth ||
-      slice_size > std::numeric_limits<int32_t>::max()) {
+      slice_size >= std::numeric_limits<int32_t>::max()) {
     return false;
   }
   if (sorted && k > kWideTopKMaxSortedK) {

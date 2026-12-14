@@ -3,6 +3,7 @@
 #include <musa_runtime.h>
 
 #include <cstdint>
+#include <limits>
 
 #include "torch_musa/csrc/aten/musa/Exceptions.h"
 #include "torch_musa/csrc/aten/musa/MUSAContext.h"
@@ -47,6 +48,70 @@ __host__ __device__ __forceinline__ int NextPow2(int v) {
     p <<= 1;
   }
   return p;
+}
+
+// Finds the descending 8-bit radix bin containing the remaining rem_k-th item.
+__device__ __forceinline__ uint32_t
+SelectRadixBin(const uint32_t* s_hist, int& rem_k) {
+  int rem = rem_k;
+  uint32_t chosen = 0u;
+  for (int b = 255; b >= 0; --b) {
+    int cnt = static_cast<int>(s_hist[b]);
+    if (cnt >= rem) {
+      chosen = static_cast<uint32_t>(b);
+      break;
+    }
+    rem -= cnt;
+  }
+  rem_k = rem;
+  return chosen;
+}
+
+// In-block Bitonic sort (descending priority key, ascending index tie-break)
+// followed by coalesced writeback of the top-k (value, index) pairs.
+__device__ __forceinline__ void BitonicSortAndWriteTopK(
+    uint32_t* s_keys,
+    int32_t* s_idxs,
+    const float* __restrict__ x_row,
+    float* __restrict__ v_row,
+    int64_t* __restrict__ i_row,
+    int k,
+    int n_pad,
+    int tid) {
+  for (int i = k + tid; i < n_pad; i += kThreadsPerBlock) {
+    s_keys[i] = 0u;
+    s_idxs[i] = 0x7FFFFFFF;
+  }
+  __syncthreads();
+
+  for (int size = 2; size <= n_pad; size <<= 1) {
+    for (int stride = size >> 1; stride > 0; stride >>= 1) {
+      for (int idx = tid; idx < (n_pad >> 1); idx += kThreadsPerBlock) {
+        int pos = 2 * idx - (idx & (stride - 1));
+        int partner = pos + stride;
+        bool desc = ((pos & size) == 0);
+        uint32_t k0 = s_keys[pos];
+        uint32_t k1 = s_keys[partner];
+        int32_t i0 = s_idxs[pos];
+        int32_t i1 = s_idxs[partner];
+        bool gt = (k0 > k1) || (k0 == k1 && i0 < i1);
+        bool need_swap = desc ? (!gt) : gt;
+        if (need_swap) {
+          s_keys[pos] = k1;
+          s_keys[partner] = k0;
+          s_idxs[pos] = i1;
+          s_idxs[partner] = i0;
+        }
+      }
+      __syncthreads();
+    }
+  }
+
+  for (int i = tid; i < k; i += kThreadsPerBlock) {
+    int32_t orig_c = s_idxs[i];
+    i_row[i] = static_cast<int64_t>(orig_c);
+    v_row[i] = x_row[orig_c];
+  }
 }
 
 // Single-block-per-row 4-pass MSB radix selection with 128-bit float4 global
@@ -136,15 +201,7 @@ __global__ void WideTopKRadixKernel(
 
     if (tid == 0) {
       int rem = s_rem_k;
-      uint32_t chosen = 0u;
-      for (int b = 255; b >= 0; --b) {
-        int cnt = static_cast<int>(s_hist[b]);
-        if (cnt >= rem) {
-          chosen = static_cast<uint32_t>(b);
-          break;
-        }
-        rem -= cnt;
-      }
+      uint32_t chosen = SelectRadixBin(s_hist, rem);
       s_rem_k = rem;
       s_prefix = prefix | (chosen << shift);
       s_mask = mask | (0xFFu << shift);
@@ -255,42 +312,8 @@ __global__ void WideTopKRadixKernel(
   }
   __syncthreads();
 
-  // Optional in-block Bitonic sort (descending priority key, ascending index).
   if (do_sort) {
-    for (int i = k + tid; i < n_pad; i += kThreadsPerBlock) {
-      s_keys[i] = 0u;
-      s_idxs[i] = 0x7FFFFFFF;
-    }
-    __syncthreads();
-
-    for (int size = 2; size <= n_pad; size <<= 1) {
-      for (int stride = size >> 1; stride > 0; stride >>= 1) {
-        for (int idx = tid; idx < (n_pad >> 1); idx += kThreadsPerBlock) {
-          int pos = 2 * idx - (idx & (stride - 1));
-          int partner = pos + stride;
-          bool desc = ((pos & size) == 0);
-          uint32_t k0 = s_keys[pos];
-          uint32_t k1 = s_keys[partner];
-          int32_t i0 = s_idxs[pos];
-          int32_t i1 = s_idxs[partner];
-          bool gt = (k0 > k1) || (k0 == k1 && i0 < i1);
-          bool need_swap = desc ? (!gt) : gt;
-          if (need_swap) {
-            s_keys[pos] = k1;
-            s_keys[partner] = k0;
-            s_idxs[pos] = i1;
-            s_idxs[partner] = i0;
-          }
-        }
-        __syncthreads();
-      }
-    }
-
-    for (int i = tid; i < k; i += kThreadsPerBlock) {
-      int32_t orig_c = s_idxs[i];
-      i_row[i] = static_cast<int64_t>(orig_c);
-      v_row[i] = x_row[orig_c];
-    }
+    BitonicSortAndWriteTopK(s_keys, s_idxs, x_row, v_row, i_row, k, n_pad, tid);
   }
 }
 
@@ -400,15 +423,7 @@ __global__ void ChunkTopKKernel(
 
     if (tid == 0) {
       int rem = static_cast<int>(s_sc[2]);
-      uint32_t chosen = 0u;
-      for (int b = 255; b >= 0; --b) {
-        int cnt = static_cast<int>(s_hist[b]);
-        if (cnt >= rem) {
-          chosen = static_cast<uint32_t>(b);
-          break;
-        }
-        rem -= cnt;
-      }
+      uint32_t chosen = SelectRadixBin(s_hist, rem);
       s_sc[2] = static_cast<uint32_t>(rem);
       s_sc[0] = prefix | (chosen << shift);
       s_sc[1] = mask | (0xFFu << shift);
@@ -417,8 +432,7 @@ __global__ void ChunkTopKKernel(
   }
 
   const uint32_t thresh = s_sc[0];
-  const int64_t base =
-      (static_cast<int64_t>(row) * num_chunks + chunk) * k;
+  const int64_t base = (static_cast<int64_t>(row) * num_chunks + chunk) * k;
 
   if (tid == 0) {
     s_sc[3] = 0u;
@@ -521,15 +535,7 @@ __global__ void MergeTopKKernel(
 
     if (tid == 0) {
       int rem = static_cast<int>(s_sc[2]);
-      uint32_t chosen = 0u;
-      for (int b = 255; b >= 0; --b) {
-        int cnt = static_cast<int>(s_hist[b]);
-        if (cnt >= rem) {
-          chosen = static_cast<uint32_t>(b);
-          break;
-        }
-        rem -= cnt;
-      }
+      uint32_t chosen = SelectRadixBin(s_hist, rem);
       s_sc[2] = static_cast<uint32_t>(rem);
       s_sc[0] = prefix | (chosen << shift);
       s_sc[1] = mask | (0xFFu << shift);
@@ -600,40 +606,8 @@ __global__ void MergeTopKKernel(
   __syncthreads();
 
   if (do_sort) {
-    for (int i = k + tid; i < n_pad; i += kThreadsPerBlock) {
-      s_sel_keys[i] = 0u;
-      s_sel_idxs[i] = 0x7FFFFFFF;
-    }
-    __syncthreads();
-
-    for (int size = 2; size <= n_pad; size <<= 1) {
-      for (int stride = size >> 1; stride > 0; stride >>= 1) {
-        for (int idx = tid; idx < (n_pad >> 1); idx += kThreadsPerBlock) {
-          int pos = 2 * idx - (idx & (stride - 1));
-          int partner = pos + stride;
-          bool desc = ((pos & size) == 0);
-          uint32_t k0 = s_sel_keys[pos];
-          uint32_t k1 = s_sel_keys[partner];
-          int32_t i0 = s_sel_idxs[pos];
-          int32_t i1 = s_sel_idxs[partner];
-          bool gt = (k0 > k1) || (k0 == k1 && i0 < i1);
-          bool need_swap = desc ? (!gt) : gt;
-          if (need_swap) {
-            s_sel_keys[pos] = k1;
-            s_sel_keys[partner] = k0;
-            s_sel_idxs[pos] = i1;
-            s_sel_idxs[partner] = i0;
-          }
-        }
-        __syncthreads();
-      }
-    }
-
-    for (int i = tid; i < k; i += kThreadsPerBlock) {
-      int32_t idx = s_sel_idxs[i];
-      i_row[i] = static_cast<int64_t>(idx);
-      v_row[i] = x_row[idx];
-    }
+    BitonicSortAndWriteTopK(
+        s_sel_keys, s_sel_idxs, x_row, v_row, i_row, k, n_pad, tid);
   }
 }
 
@@ -666,33 +640,49 @@ void WideTopKFp32Musa(
           sizeof(uint32_t)
       : 0;
 
-  const int num_chunks = (width + kChunkSize - 1) / kChunkSize;
-  const int64_t nk =
-      static_cast<int64_t>(rows) * static_cast<int64_t>(num_chunks) * k;
-  const int64_t workspace_bytes = nk * 8;
+  const int64_t num_chunks_64 = (width_64 + kChunkSize - 1) / kChunkSize;
+  if (rows < kChunkedRowThreshold && num_chunks_64 > 1 &&
+      num_chunks_64 <= std::numeric_limits<int32_t>::max() &&
+      k_int <= kMaxSortK) {
+    const int64_t nk = rows_64 * num_chunks_64 * k;
+    const int64_t workspace_bytes = nk * 8;
+    if (workspace_bytes <= kMaxChunkedWorkspaceBytes) {
+      const int num_chunks = static_cast<int>(num_chunks_64);
+      Tensor workspace = at::empty(
+          {workspace_bytes},
+          input.options().dtype(at::kByte).memory_format(
+              MemoryFormat::Contiguous));
+      uint32_t* scratch_keys =
+          reinterpret_cast<uint32_t*>(workspace.data_ptr<uint8_t>());
+      int32_t* scratch_idx = reinterpret_cast<int32_t*>(
+          workspace.data_ptr<uint8_t>() + nk * sizeof(uint32_t));
 
-  if (rows < kChunkedRowThreshold && num_chunks > 1 && k_int <= kMaxSortK &&
-      workspace_bytes <= kMaxChunkedWorkspaceBytes) {
-    Tensor workspace = at::empty(
-        {workspace_bytes},
-        input.options().dtype(at::kByte).memory_format(
-            MemoryFormat::Contiguous));
-    uint32_t* scratch_keys =
-        reinterpret_cast<uint32_t*>(workspace.data_ptr<uint8_t>());
-    int32_t* scratch_idx = reinterpret_cast<int32_t*>(
-        workspace.data_ptr<uint8_t>() + nk * sizeof(uint32_t));
+      dim3 grid1(num_chunks, rows);
+      ChunkTopKKernel<<<grid1, kThreadsPerBlock, 0, stream>>>(
+          x_ptr,
+          scratch_keys,
+          scratch_idx,
+          rows,
+          width,
+          k_int,
+          largest,
+          num_chunks);
+      AT_MUSA_CHECK(musaGetLastError());
 
-    dim3 grid1(num_chunks, rows);
-    ChunkTopKKernel<<<grid1, kThreadsPerBlock, 0, stream>>>(
-        x_ptr, scratch_keys, scratch_idx, rows, width, k_int, largest,
-        num_chunks);
-    AT_MUSA_CHECK(musaGetLastError());
-
-    MergeTopKKernel<<<rows, kThreadsPerBlock, sort_smem, stream>>>(
-        x_ptr, scratch_keys, scratch_idx, v_ptr, i_ptr, rows, width, k_int,
-        sorted, num_chunks);
-    AT_MUSA_CHECK(musaGetLastError());
-    return;
+      MergeTopKKernel<<<rows, kThreadsPerBlock, sort_smem, stream>>>(
+          x_ptr,
+          scratch_keys,
+          scratch_idx,
+          v_ptr,
+          i_ptr,
+          rows,
+          width,
+          k_int,
+          sorted,
+          num_chunks);
+      AT_MUSA_CHECK(musaGetLastError());
+      return;
+    }
   }
 
   WideTopKRadixKernel<<<rows, kThreadsPerBlock, sort_smem, stream>>>(
