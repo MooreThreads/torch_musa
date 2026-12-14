@@ -3,6 +3,8 @@
 #include <ATen/native/Pool.h>
 #include <torch/library.h>
 
+#include <limits>
+
 #include "torch_musa/csrc/aten/mudnn/TopK.h"
 #include "torch_musa/csrc/aten/ops/TensorFactory.h"
 #include "torch_musa/csrc/aten/utils/MudnnUtils.h"
@@ -12,6 +14,46 @@
 
 namespace at {
 namespace musa {
+
+extern void WideTopKFp32Musa(
+    const Tensor& input,
+    Tensor& values,
+    Tensor& indices,
+    int64_t k,
+    bool largest,
+    bool sorted);
+
+namespace {
+
+constexpr int64_t kWideTopKMinWidth = 5120;
+constexpr int64_t kWideTopKMaxSortedK = 2048;
+
+bool CanUseWideFp32TopK(
+    const Tensor& self,
+    const Tensor& values,
+    const Tensor& indices,
+    int64_t k,
+    int64_t slice_size,
+    bool sorted) {
+  if (self.scalar_type() != kFloat || values.scalar_type() != kFloat ||
+      indices.scalar_type() != kLong) {
+    return false;
+  }
+  if (self.dim() == 0 || slice_size <= kWideTopKMinWidth ||
+      slice_size > std::numeric_limits<int32_t>::max()) {
+    return false;
+  }
+  if (sorted && k > kWideTopKMaxSortedK) {
+    return false;
+  }
+  const int64_t rows = self.numel() / slice_size;
+  if (rows <= 0 || rows > std::numeric_limits<int32_t>::max()) {
+    return false;
+  }
+  return true;
+}
+
+} // namespace
 
 std::tuple<Tensor&, Tensor&> TopkOut(
     const Tensor& self,
@@ -52,6 +94,49 @@ std::tuple<Tensor&, Tensor&> TopkOut(
   indices.resize_(topk_size);
 
   if (self.numel() == 0 || k == 0) {
+    return std::forward_as_tuple(values, indices);
+  }
+
+  if (CanUseWideFp32TopK(self, values, indices, k, slice_size, sorted)) {
+    const int64_t last_dim = self.dim() - 1;
+    if (wraped_dim == last_dim) {
+      Tensor self_contig = self.is_contiguous() ? self : self.contiguous();
+      const bool values_direct =
+          values.is_contiguous() && !values.is_alias_of(self_contig);
+      const bool indices_direct = indices.is_contiguous() &&
+          !indices.is_alias_of(self_contig) && !indices.is_alias_of(values);
+      Tensor values_buf = values_direct
+          ? values
+          : at::empty(
+                topk_size,
+                values.options().memory_format(MemoryFormat::Contiguous));
+      Tensor indices_buf = indices_direct
+          ? indices
+          : at::empty(
+                topk_size,
+                indices.options().memory_format(MemoryFormat::Contiguous));
+      WideTopKFp32Musa(
+          self_contig, values_buf, indices_buf, k, largest, sorted);
+      if (!values_direct) {
+        values.copy_(values_buf);
+      }
+      if (!indices_direct) {
+        indices.copy_(indices_buf);
+      }
+    } else {
+      Tensor self_moved = self.movedim(wraped_dim, -1).contiguous();
+      DimVector moved_out_size(self_moved.sizes().vec());
+      moved_out_size.back() = k;
+      Tensor values_buf = at::empty(
+          moved_out_size,
+          values.options().memory_format(MemoryFormat::Contiguous));
+      Tensor indices_buf = at::empty(
+          moved_out_size,
+          indices.options().memory_format(MemoryFormat::Contiguous));
+      WideTopKFp32Musa(self_moved, values_buf, indices_buf, k, largest, sorted);
+      values.copy_(values_buf.movedim(-1, wraped_dim));
+      indices.copy_(indices_buf.movedim(-1, wraped_dim));
+    }
     return std::forward_as_tuple(values, indices);
   }
 
