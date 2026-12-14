@@ -3,9 +3,11 @@
 #include <future>
 
 #include <ATen/DeviceGuard.h>
+#include <c10/util/Gauge.h>
 
 #include "torch_musa/csrc/aten/musa/Exceptions.h"
 #include "torch_musa/csrc/core/MUSAAllocatorConfig.h"
+#include "torch_musa/csrc/core/MUSAGraphsC10Utils.h"
 #include "torch_musa/csrc/core/Pool.h"
 
 namespace at::musa {
@@ -17,10 +19,37 @@ using Block = HostBlock<MUSAStream>;
 
 struct MUSACachingHostAllocatorImpl
     : public CachingHostAllocatorImpl<MUSAStream, EventPool::Event> {
+  void free(void* ctx) override {
+    using Base = CachingHostAllocatorImpl<MUSAStream, EventPool::Event>;
+    try {
+      Base::free(ctx);
+    } catch (...) {
+      if (!c10::musa::MUSACachingAllocator::MUSAAllocatorConfig::
+              pinned_free_catch_all()) {
+        TORCH_WARN("Exception in pinned allocator free(), rethrowing");
+        throw;
+      }
+      STATIC_GAUGE(pytorch.MUSACachingHostAllocator.free_fail_catch_all)
+          .record(1);
+      TORCH_WARN("Suppressed exception in pinned allocator free()");
+    }
+  }
+
  private:
-  std::unordered_map<void*, bool> use_host_register;
+  ska::flat_hash_map<void*, bool> use_host_register;
 
   void allocate_host_memory(size_t size, void** ptr) override {
+    // Try the reserved pinned segment before calling the runtime allocator.
+    if (get_reserve_segment().initialized()) {
+      *ptr = get_reserve_segment().allocate(size);
+      if (*ptr != nullptr) {
+        return;
+      }
+    }
+    allocate_host_memory_slowpath(size, ptr);
+  }
+
+  void allocate_host_memory_slowpath(size_t size, void** ptr) {
     // Pinned memory pointers allocated by any device can be directly used by
     // any other device, regardless of the current device at the time of
     // allocation, since we assume unified addressing. So we grab any existing
@@ -36,17 +65,22 @@ struct MUSACachingHostAllocatorImpl
       device_guard.reset_device(at::Device(kMUSA, *primary_ctx_device_index));
     }
 
-    auto start = std::chrono::system_clock::now();
+    auto start = std::chrono::steady_clock::now();
     bool use_register = c10::musa::MUSACachingAllocator::MUSAAllocatorConfig::
         pinned_use_musa_host_register();
     if (use_register) {
       allocWithMusaHostRegister(ptr, size);
     } else {
       // Use musaHostAlloc for allocating pinned memory (global lock in driver)
-      C10_MUSA_CHECK(musaHostAlloc(ptr, size, musaHostAllocDefault));
+      if (current_stream_is_capturing_fast_path()) {
+        c10::musa::MUSAStreamCaptureModeGuard g{musaStreamCaptureModeRelaxed};
+        C10_MUSA_CHECK(musaHostAlloc(ptr, size, musaHostAllocDefault));
+      } else {
+        C10_MUSA_CHECK(musaHostAlloc(ptr, size, musaHostAllocDefault));
+      }
     }
 
-    auto end = std::chrono::system_clock::now();
+    auto end = std::chrono::steady_clock::now();
     auto duration =
         std::chrono::duration_cast<std::chrono::microseconds>(end - start);
 
@@ -60,6 +94,15 @@ struct MUSACachingHostAllocatorImpl
   }
 
   void free_block(Block* block) override {
+    // The reserved segment stays allocated for the lifetime of this allocator.
+    if (get_reserve_segment().initialized() &&
+        get_reserve_segment().owns(block->ptr_)) {
+      return;
+    }
+    free_block_slowpath(block);
+  }
+
+  void free_block_slowpath(Block* block) {
     auto start = std::chrono::steady_clock::now();
     // Users may change the allocator config at will. torch unit tests do this.
     // However, allocations using musaHostRegister should use corresonding
@@ -117,6 +160,21 @@ struct MUSACachingHostAllocatorImpl
     // Leak the event pool to avoid shutdown issue.
     static auto* event_pool = new EventPool();
     return event_pool->get(idx);
+  }
+
+  PinnedReserveSegment& get_reserve_segment() {
+    static auto reserve_segment = [&]() {
+      const auto size_mb = c10::musa::MUSACachingAllocator::
+          MUSAAllocatorConfig::pinned_reserve_segment_size_mb();
+      if (size_mb > 0) {
+        void* ptr = nullptr;
+        size_t size = size_mb * 1024 * 1024;
+        allocate_host_memory_slowpath(size, &ptr);
+        return PinnedReserveSegment(ptr, size);
+      }
+      return PinnedReserveSegment();
+    }();
+    return reserve_segment;
   }
 
   TaskThreadPool* getThreadPool() {
@@ -193,8 +251,27 @@ struct MUSACachingHostAllocatorImpl
       mapPagesForRegister(*ptr, roundSize, 0, 1, pageSize);
     }
 
-    // Register the mapped pages using musaHostRegister
-    AT_MUSA_CHECK(musaHostRegister(*ptr, roundSize, musaHostRegisterDefault));
+    // Register the mapped pages using musaHostRegister.
+    if (current_stream_is_capturing_fast_path()) {
+      c10::musa::MUSAStreamCaptureModeGuard g{musaStreamCaptureModeRelaxed};
+      AT_MUSA_CHECK(musaHostRegister(*ptr, roundSize, musaHostRegisterDefault));
+    } else {
+      AT_MUSA_CHECK(musaHostRegister(*ptr, roundSize, musaHostRegisterDefault));
+    }
+  }
+
+  MUSAStream get_current_stream() const override {
+    at::OptionalDeviceGuard device_guard;
+    auto primary_ctx_device_index =
+        c10::musa::getDeviceIndexWithPrimaryContext();
+    if (primary_ctx_device_index.has_value()) {
+      device_guard.reset_device(at::Device(kMUSA, *primary_ctx_device_index));
+    }
+    return at::musa::getCurrentMUSAStream();
+  }
+
+  bool stream_is_capturing(MUSAStream stream) const override {
+    return c10::musa::isStreamCapturingMayInitCtx(stream);
   }
 };
 

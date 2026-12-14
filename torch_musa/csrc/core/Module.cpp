@@ -227,6 +227,14 @@ PyObject* PyMusaMemoryStats(PyObject* /* unused */, PyObject* arg) {
     }
     return dict;
   };
+  const auto statArrayMapToDict = [&](const auto& stat_array_map) {
+    py::dict dict;
+    for (const auto& [mempool_id, stat_array] : stat_array_map) {
+      dict[py::make_tuple(mempool_id.first, mempool_id.second)] =
+          statArrayToDict(stat_array);
+    }
+    return dict;
+  };
 
   const DeviceStats stats =
       c10::musa::MUSACachingAllocator::getDeviceStats(device_index);
@@ -238,12 +246,15 @@ PyObject* PyMusaMemoryStats(PyObject* /* unused */, PyObject* arg) {
   result["num_sync_all_streams"] = stats.num_sync_all_streams;
   result["num_device_alloc"] = stats.num_device_alloc;
   result["num_device_free"] = stats.num_device_free;
+  result["num_oom_rejections"] = stats.num_oom_rejections;
   result["allocation"] = statArrayToDict(stats.allocation);
   result["segment"] = statArrayToDict(stats.segment);
   result["active"] = statArrayToDict(stats.active);
   result["inactive_split"] = statArrayToDict(stats.inactive_split);
   result["allocated_bytes"] = statArrayToDict(stats.allocated_bytes);
   result["reserved_bytes"] = statArrayToDict(stats.reserved_bytes);
+  result["reserved_bytes_by_private_pools"] =
+      statArrayMapToDict(stats.reserved_bytes_by_private_pools);
   result["active_bytes"] = statArrayToDict(stats.active_bytes);
   result["inactive_split_bytes"] = statArrayToDict(stats.inactive_split_bytes);
   result["requested_bytes"] = statArrayToDict(stats.requested_bytes);
@@ -276,6 +287,23 @@ PyObject* PyMusaResetPeakMemoryStats(PyObject* _unused, PyObject* arg) {
 }
 
 using torch::CapturedTraceback;
+
+PyObject* PyMusaAllocationTraceback(PyObject* _unused, PyObject* obj) {
+  HANDLE_TH_ERRORS
+  void* ptr = PyLong_AsVoidPtr(obj);
+  if (!ptr && PyErr_Occurred()) {
+    return nullptr;
+  }
+  auto ctx = c10::musa::MUSACachingAllocator::getContextForPointer(ptr);
+  if (!ctx) {
+    Py_RETURN_NONE;
+  }
+  auto* tb = torch::getCapturedTracebackFromContext(ctx);
+  std::vector<CapturedTraceback*> tbs = {tb};
+  auto frames = py_symbolize(tbs);
+  return frames.at(0).release().ptr();
+  END_HANDLE_TH_ERRORS
+}
 
 PyObject* PyMusaMemorySnapshot(PyObject* _unused, PyObject* arg) {
   HANDLE_TH_ERRORS
@@ -339,6 +367,7 @@ PyObject* PyMusaMemorySnapshot(PyObject* _unused, PyObject* arg) {
   py::str frames_s = "frames";
   py::str forward_frames_s = "forward_frames";
   py::str time_us_s = "time_us";
+  py::str pool_id_s = "pool_id";
   py::str compile_context_s = "compile_context";
   py::str user_metadata_s = "user_metadata";
 
@@ -456,6 +485,8 @@ PyObject* PyMusaMemorySnapshot(PyObject* _unused, PyObject* arg) {
       trace_entry[size_s] = te.size_;
       trace_entry[stream_s] = int64_t(te.stream_);
       trace_entry[time_us_s] = te.time_.t_;
+      trace_entry[pool_id_s] =
+          py::make_tuple(te.mempool_.first, te.mempool_.second);
       trace_entry[compile_context_s] = te.compile_context_;
       trace_entry[user_metadata_s] = te.user_metadata_;
       trace.append(trace_entry);
@@ -485,6 +516,8 @@ PyObject* PyMusaMemorySnapshot(PyObject* _unused, PyObject* arg) {
   py::str roundup_power2_divisions_s = "roundup_power2_divisions";
   py::str graph_capture_record_stream_reuse_s =
       "graph_capture_record_stream_reuse";
+  py::str max_round_threshold_s = "max_round_threshold";
+  py::str max_cached_size_s = "max_cached_size";
 
   allocator_settings[last_allocator_settings_s] =
       snapshot.config_metadata.last_allocator_settings;
@@ -502,6 +535,10 @@ PyObject* PyMusaMemorySnapshot(PyObject* _unused, PyObject* arg) {
       snapshot.config_metadata.pinned_use_host_register;
   allocator_settings[graph_capture_record_stream_reuse_s] =
       snapshot.config_metadata.graph_capture_record_stream_reuse;
+  allocator_settings[max_round_threshold_s] =
+      int64_t(snapshot.config_metadata.max_round_threshold);
+  allocator_settings[max_cached_size_s] =
+      int64_t(snapshot.config_metadata.max_cached_size);
   unsigned int roundup_key = 1;
   py::dict roundup_settings;
   for (const auto& v : snapshot.config_metadata.roundup_power2_divisions) {
@@ -1307,6 +1344,7 @@ static PyMethodDef MusaMemoryMethods[] = {
      nullptr},
     {"_musa_resetPeakMemoryStats", PyMusaResetPeakMemoryStats, METH_O, nullptr},
     {"_musa_memorySnapshot", PyMusaMemorySnapshot, METH_O, nullptr},
+    {"_musa_allocationTraceback", PyMusaAllocationTraceback, METH_O, nullptr},
     {"_musa_attach_out_of_memory_observer",
      PyMusaAttachOutOfMemoryObserver,
      METH_O,

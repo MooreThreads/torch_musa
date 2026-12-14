@@ -120,6 +120,8 @@ struct MUSAPluggableAllocator : public MUSAAllocator {
       const std::vector<std::string>& skip_actions) override;
   void attachOutOfMemoryObserver(
       c10::musa::MUSACachingAllocator::OutOfMemoryObserver observer) override;
+  void attachOomRejectionObserver(
+      c10::musa::MUSACachingAllocator::OomRejectionObserver observer) override;
   void attachAllocatorTraceTracker(
       c10::musa::MUSACachingAllocator::AllocatorTraceTracker tracker) override;
   std::shared_ptr<c10::musa::MUSACachingAllocator::AllocatorState>
