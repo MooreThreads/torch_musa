@@ -16,7 +16,6 @@ import torch_musa
 import torch_musa._MUSAC
 from torch_musa.core.device import _get_musa_device_index
 
-
 __all__ = [
     "caching_allocator_alloc",
     "caching_allocator_delete",
@@ -227,6 +226,8 @@ def memory_stats(device: Union[Device, int] = None) -> Dict[str, Any]:
     - ``"num_alloc_retries"``: number of failed ``musaMalloc`` calls that
       result in a cache flush and retry.
     - ``"num_ooms"``: number of out-of-memory errors thrown.
+    - ``"num_oom_rejections"``: number of allocations preemptively rejected by
+      the throw_on_musamalloc_oom and per_process_memory_fraction policy.
 
     The caching allocator can be configured via ENV to not split blocks larger than a
     defined size (see Memory Management section of the MUSA Semantics documentation).
@@ -237,6 +238,9 @@ def memory_stats(device: Union[Device, int] = None) -> Dict[str, Any]:
       number of over-size allocation requests received by the memory allocator.
     - ``"oversize_segments.{current,peak,allocated,freed}"``:
       number of over-size reserved segments from ``musaMalloc()``.
+    - ``"reserved_bytes_by_private_pools"``: reserved bytes for each private
+      pool. In the nested dictionary, keys are two-part pool ID tuples. This
+      function flattens ``(0, 1)`` to ``"0_1"`` in the resulting statistic names.
 
     Args:
         device (torch.device or int, optional): selected device. Returns
@@ -245,12 +249,19 @@ def memory_stats(device: Union[Device, int] = None) -> Dict[str, Any]:
     """
     result = []
 
+    def _format_key(key):
+        if isinstance(key, str):
+            return key
+        if isinstance(key, tuple):
+            return "_".join(str(part) for part in key)
+        return str(key)
+
     def _recurse_add_to_result(prefix, obj):
         if isinstance(obj, dict):
             if len(prefix) > 0:
                 prefix += "."
             for k, v in obj.items():
-                _recurse_add_to_result(prefix + k, v)
+                _recurse_add_to_result(prefix + _format_key(k), v)
         else:
             result.append((prefix, obj))
 
@@ -606,6 +617,19 @@ def _record_memory_history(enabled="all", *args, **kwargs):
 _record_memory_history.__signature__ = signature(_record_memory_history_impl)  # type: ignore[attr-defined]
 
 
+def _allocation_traceback(data_ptr: int) -> list[dict[str, Any]] | None:
+    r"""Return the allocation traceback for a currently allocated MUSA pointer,
+    or ``None`` if the pointer is not found or recording was not enabled.
+
+    ``data_ptr`` must be the base address of a recorded allocation, such as
+    ``tensor.untyped_storage().data_ptr()``. A view's offset ``tensor.data_ptr()``
+    may not identify the base allocation.
+
+    Requires :func:`_record_memory_history` with a non-None context.
+    """
+    return torch_musa._MUSAC._musa_allocationTraceback(data_ptr)
+
+
 def _snapshot(device: Union[Device, int] = None):
     """Save a snapshot of MUSA memory state at the time it was called.
 
@@ -616,6 +640,10 @@ def _snapshot(device: Union[Device, int] = None):
         class Snapshot(TypedDict):
             segments: List[Segment]
             device_traces: List[List[TraceEntry]]
+            allocator_settings: Dict[str, Any]
+
+        # allocator_settings includes max_round_threshold and max_cached_size,
+        # the pinned host memory thresholds in bytes.
 
 
         class Segment(TypedDict):
@@ -629,6 +657,7 @@ def _snapshot(device: Union[Device, int] = None):
             total_size: int  #  musaMalloc'd size of segment
             stream: int
             segment_type: Literal["small", "large"]  # 'large' (>1MB)
+            segment_pool_id: Tuple[int, int]  # memory pool owning this segment
             allocated_size: int  # size of memory in use
             active_size: int  # size of memory in use or in active_awaiting_free state
             blocks: List[Block]
@@ -682,6 +711,7 @@ def _snapshot(device: Union[Device, int] = None):
             stream: int
             device_free: int  # only present for OOM, the amount of
             # memory musa still reports to be free
+            pool_id: Tuple[int, int]  # memory pool associated with this event
 
     Returns:
         The Snapshot dictionary object

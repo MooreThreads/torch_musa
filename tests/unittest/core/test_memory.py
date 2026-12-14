@@ -557,6 +557,119 @@ def test_notifies_oom():
     assert x
 
 
+def test_allocator_python_bindings_for_snapshot_and_traceback():
+    """Exercise the allocator fields exported through Module.cpp."""
+    torch.musa.empty_cache()
+    torch.musa.memory._record_memory_history("all", stacks="python")
+    pool = None
+    tensor_ptr = None
+    try:
+        pool = torch.musa.MemPool()
+        with torch.musa.use_mem_pool(pool):
+            tensor = torch.empty(1024, device="musa")
+        tensor_ptr = tensor.untyped_storage().data_ptr()
+
+        snapshot = torch.musa.memory._snapshot()
+        assert isinstance(snapshot["allocator_settings"], dict)
+        assert isinstance(snapshot["allocator_settings"]["max_round_threshold"], int)
+        assert isinstance(snapshot["allocator_settings"]["max_cached_size"], int)
+
+        pool_segments = [
+            segment
+            for segment in snapshot["segments"]
+            if segment["segment_pool_id"] == pool.id
+        ]
+        assert pool_segments
+        assert any(
+            entry.get("pool_id") == pool.id
+            for trace in snapshot["device_traces"]
+            for entry in trace
+        )
+
+        frames = torch.musa.memory._allocation_traceback(tensor_ptr)
+        assert isinstance(frames, list)
+        assert frames
+
+        del tensor
+        torch.musa.synchronize()
+        torch.musa.empty_cache()
+        assert torch.musa.memory._allocation_traceback(tensor_ptr) is None
+    finally:
+        if pool is not None:
+            del pool
+        torch.musa.empty_cache()
+        torch.musa.memory._record_memory_history(None)
+
+
+def test_reserved_bytes_by_private_pools_and_flattened_stats():
+    torch.musa.empty_cache()
+    torch.musa.reset_accumulated_memory_stats()
+    pool = torch.musa.MemPool()
+    tensor = None
+    try:
+        with torch.musa.use_mem_pool(pool):
+            tensor = torch.empty(2 * 1024 * 1024, dtype=torch.uint8, device="musa")
+
+        nested = torch.musa.memory_stats_as_nested_dict()
+        assert pool.id in nested["reserved_bytes_by_private_pools"]
+        assert nested["reserved_bytes_by_private_pools"][pool.id]["all"]["current"] > 0
+
+        flat = torch.musa.memory_stats()
+        pool_id = pool.id
+        flat_key = (
+            f"reserved_bytes_by_private_pools.{pool_id[0]}_{pool_id[1]}.all.current"
+        )
+        assert (
+            flat[flat_key]
+            == nested["reserved_bytes_by_private_pools"][pool_id]["all"]["current"]
+        )
+    finally:
+        del tensor
+        torch.musa.empty_cache()
+        del pool
+
+
+def test_allocator_config_bindings():
+    settings = torch.musa.memory._snapshot()["allocator_settings"]
+    assert "max_round_threshold" in settings
+    assert "max_cached_size" in settings
+    try:
+        torch.musa.memory._set_allocator_settings("throw_on_musamalloc_oom:True")
+        torch.musa.memory._set_allocator_settings("throw_on_musamalloc_oom:False")
+        torch.musa.memory._set_allocator_settings("pinned_free_catch_all:True")
+        torch.musa.memory._set_allocator_settings("pinned_free_catch_all:False")
+
+        with pytest.raises(ValueError):
+            torch.musa.memory._set_allocator_settings("throw_on_musamalloc_oom:maybe")
+        with pytest.raises(ValueError):
+            torch.musa.memory._set_allocator_settings("pinned_free_catch_all:maybe")
+    finally:
+        torch.musa.memory._set_allocator_settings(
+            "throw_on_musamalloc_oom:False,pinned_free_catch_all:False"
+        )
+
+
+def test_throw_on_musamalloc_oom_rejection():
+    torch.musa.empty_cache()
+    try:
+        torch.musa.memory._set_allocator_settings(
+            "throw_on_musamalloc_oom:True,per_process_memory_fraction:0.001"
+        )
+        total_memory = torch.musa.get_device_properties(0).total_memory
+        with pytest.raises(RuntimeError, match="out of memory"):
+            torch.empty(
+                int(total_memory * 0.001) + 1024 * 1024,
+                dtype=torch.uint8,
+                device="musa",
+            )
+        assert torch.musa.memory_stats()["num_oom_rejections"] > 0
+    finally:
+        torch.musa.memory._set_allocator_settings(
+            "throw_on_musamalloc_oom:False,per_process_memory_fraction:1.0"
+        )
+        torch.musa.empty_cache()
+
+
 def test_storage_resize():
     test_tensor = torch.randn(1024 * 1024).to("musa")
     test_tensor.storage().resize_(0)

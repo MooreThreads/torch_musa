@@ -297,6 +297,14 @@ void MUSAPluggableAllocator::attachOutOfMemoryObserver(
       "If you need it, please file an issue describing your use case.");
 }
 
+void MUSAPluggableAllocator::attachOomRejectionObserver(
+    c10::musa::MUSACachingAllocator::OomRejectionObserver observer) {
+  TORCH_CHECK(
+      false,
+      "MUSAPluggableAllocator does not yet support attachOomRejectionObserver. "
+      "If you need it, please file an issue describing your use case.");
+}
+
 void MUSAPluggableAllocator::attachAllocatorTraceTracker(
     c10::musa::MUSACachingAllocator::AllocatorTraceTracker tracker) {
   TORCH_CHECK(
