@@ -349,7 +349,8 @@ static PyObject* THPVariable_lazy_musa(
     PyObject* args,
     PyObject* kwargs) {
   HANDLE_TH_ERRORS
-  // NOTE: Keep consistent with THPVariable_musa
+  // NOTE: Keep consistent with THPVariable_musa: this is a module-level
+  // function, so `self` is the `_MUSAC` module and the tensor is `args[0]`.
   static PythonArgParser parser(
       {"lazy_musa(Tensor temp, Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)",
        "lazy_musa(Tensor temp, Device? device=None, bool async=False, *, MemoryFormat? memory_format=None)|deprecated"});
@@ -358,7 +359,7 @@ static PyObject* THPVariable_lazy_musa(
   auto self_ = r.tensor(0);
   if (r.has_torch_function()) {
     return handle_torch_function(
-        r, self, args, kwargs, THPVariableClass, "torch.Tensor");
+        r, args, kwargs, THPVariableClass, "torch.Tensor");
   }
 
   auto device =
@@ -398,7 +399,12 @@ static PyObject* THPVariable_musa(
   // `pytorch/tools/autograd/templates/python_variable_methods.cpp`
   // because `THPVariable_cuda` binds to "cuda" method of `class _TensorBase`.
   // and `THPVariable_musa` binds to "_musa" function which doesn't belong to
-  // any class. Hence we should place `Tensor temp` parameter to accept `self`
+  // any class. Hence we should place `Tensor temp` parameter to accept `self`.
+  // For a module-level function CPython binds the `self` parameter to the
+  // module object, not to the tensor: the tensor is `args[0]`. Therefore
+  // `handle_torch_function` must not be given `self` as the tensor receiver,
+  // otherwise `__torch_function__` is invoked with `(module, tensor, ...)` and
+  // re-dispatching that tuple fails argument parsing.
   static PythonArgParser parser(
       {"musa(Tensor temp, Device? device=None, bool non_blocking=False, *, MemoryFormat? memory_format=None)",
        "musa(Tensor temp, Device? device=None, bool async=False, *, MemoryFormat? memory_format=None)|deprecated"});
@@ -407,7 +413,7 @@ static PyObject* THPVariable_musa(
   auto self_ = r.tensor(0);
   if (r.has_torch_function()) {
     return handle_torch_function(
-        r, self, args, kwargs, THPVariableClass, "torch.Tensor");
+        r, args, kwargs, THPVariableClass, "torch.Tensor");
   }
 
   auto device =

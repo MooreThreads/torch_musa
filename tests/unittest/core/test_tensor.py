@@ -177,3 +177,32 @@ def test_uninitialized_parameter_to(src, dst):
     p = torch.nn.UninitializedParameter(device=src)
     r = p.to(dst)
     assert r.device.type == dst
+
+
+@testing.skip_if_musa_unavailable
+def test_tensor_musa_under_device_context():
+    """``Tensor.musa()`` must dispatch correctly inside a ``DeviceContext``.
+
+    ``_musa`` is a module-level function, so CPython binds its ``self`` to the
+    ``_MUSAC`` module and the tensor is ``args[0]``.  Forwarding that ``self``
+    to ``handle_torch_function`` made ``__torch_function__`` receive
+    ``(module, tensor, ...)`` and re-dispatching it failed with
+    "argument 'temp' (position 1) must be Tensor, not module".
+    """
+    t = torch.tensor([0, 1], pin_memory=True)
+    with torch.device("musa"):
+        out = t.musa(non_blocking=True)
+    assert out.device.type == "musa"
+    assert out.tolist() == [0, 1]
+
+    class MyTensor(torch.Tensor):
+        @classmethod
+        def __torch_function__(cls, func, types, args=(), kwargs=None):
+            return super().__torch_function__(func, types, args, kwargs)
+
+    sub = MyTensor(torch.tensor([2, 3], pin_memory=True))
+    with torch.device("musa"):
+        out = sub.musa(non_blocking=True)
+    assert isinstance(out, MyTensor)
+    assert out.device.type == "musa"
+    assert out.tolist() == [2, 3]
