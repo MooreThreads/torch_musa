@@ -29,6 +29,24 @@ Tensor AdaptiveAvgPool3DBackwardMUSA(
     const Tensor& grad_output,
     const Tensor& input);
 
+void AvgPool2dBackwardKernelMUSA(
+    const Tensor& grad_output,
+    Tensor& grad_input,
+    int64_t nbatch,
+    int64_t n_input_plane,
+    int64_t input_height,
+    int64_t input_width,
+    int64_t output_height,
+    int64_t output_width,
+    int kH,
+    int kW,
+    int sH,
+    int sW,
+    int pH,
+    int pW,
+    bool count_include_pad,
+    int64_t divisor_override);
+
 struct PoolParams {
   // [T, H, W] for 3d and [H, W] for 2d
   int k[3] = {};
@@ -560,16 +578,27 @@ Tensor& AvgPool2dOutBwd(
       "Device of grad_input tensor of AvgPool2dBackward must be MUSA, "
       "but now is ",
       grad_input.device());
+  const auto dtype = input.scalar_type();
   TORCH_CHECK(
-      grad_output.scalar_type() == at::ScalarType::Float,
-      "Dtype of grad_output tensor of AvgPool2dBackward only support Float32, ",
-      "but now it is ",
+      dtype == at::ScalarType::Float || dtype == at::ScalarType::Half ||
+          dtype == at::ScalarType::BFloat16,
+      "Dtype of input tensor of AvgPool2dBackward only supports Float32, "
+      "Float16, and BFloat16, but now it is ",
+      dtype);
+  TORCH_CHECK(
+      grad_output.scalar_type() == dtype,
+      "Dtype of grad_output tensor of AvgPool2dBackward must match input "
+      "dtype ",
+      dtype,
+      ", but now it is ",
       grad_output.scalar_type());
   TORCH_CHECK(
-      input.scalar_type() == at::ScalarType::Float,
-      "Dtype of input tensor of AvgPool2dBackward only support Float32, ",
-      "but now it is ",
-      input.scalar_type());
+      grad_input.scalar_type() == dtype,
+      "Dtype of grad_input tensor of AvgPool2dBackward must match input "
+      "dtype ",
+      dtype,
+      ", but now it is ",
+      grad_input.scalar_type());
 
   PoolParams params;
   AvgPool2dConfigParams(
@@ -611,6 +640,43 @@ Tensor& AvgPool2dOutBwd(
   } else {
     grad_input.resize_({nbatch, n_input_plane, input_height, input_width});
   }
+  if (grad_input.numel() == 0) {
+    return grad_input;
+  }
+
+  if (dtype == at::ScalarType::Half || dtype == at::ScalarType::BFloat16) {
+    c10::musa::MUSAGuard device_guard(grad_output.device());
+    Tensor grad_output_contig = grad_output.resolve_neg().contiguous();
+    bool direct_out = grad_input.is_contiguous(at::MemoryFormat::Contiguous) &&
+        !grad_input.is_neg() && !grad_input.is_alias_of(grad_output_contig);
+    Tensor grad_input_buf = direct_out
+        ? grad_input
+        : at::empty(
+              grad_input.sizes(),
+              grad_input.options().memory_format(at::MemoryFormat::Contiguous));
+    AvgPool2dBackwardKernelMUSA(
+        grad_output_contig,
+        grad_input_buf,
+        nbatch,
+        n_input_plane,
+        input_height,
+        input_width,
+        output_height,
+        output_width,
+        params.k[0],
+        params.k[1],
+        params.d[0],
+        params.d[1],
+        params.pad[0],
+        params.pad[1],
+        count_include_pad,
+        params.divisor_override.value_or(0));
+    if (!direct_out) {
+      grad_input.copy_(grad_input_buf);
+    }
+    return grad_input;
+  }
+
   PoolCallBwd(grad_output, params, grad_input, nullptr);
   return grad_input;
 }
@@ -624,7 +690,9 @@ Tensor AvgPool2dBwd(
     bool ceil_mode,
     bool count_include_pad,
     c10::optional<int64_t> divisor_override) {
-  Tensor grad_input = at::empty(input.sizes(), input.options());
+  auto memory_format = input.suggest_memory_format();
+  Tensor grad_input =
+      at::empty(input.sizes(), input.options().memory_format(memory_format));
   auto result = AvgPool2dOutBwd(
       grad_output,
       input,
