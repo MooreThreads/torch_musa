@@ -309,9 +309,7 @@ def test_softmax_half_to_float_strided_out(func, negative_view):
     bwd_kwargs = (
         {"out": grad_input} if func == torch.log_softmax else {"grad_input": grad_input}
     )
-    assert (
-        backward.out(musa_grad, out, -1, torch.float16, **bwd_kwargs) is grad_input
-    )
+    assert backward.out(musa_grad, out, -1, torch.float16, **bwd_kwargs) is grad_input
     assert out.stride() == grad_input.stride() == (1, 14)
     torch.testing.assert_close(out.cpu(), expected, rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(

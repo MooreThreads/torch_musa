@@ -8,6 +8,7 @@
 #include <musa_runtime.h>
 #include <stdint.h>
 #include <algorithm>
+#include <limits>
 
 #include "torch_musa/csrc/aten/musa/MUSAContext.h"
 #include "torch_musa/csrc/aten/ops/SoftmaxKernel.h"
@@ -69,7 +70,9 @@ __device__ __forceinline__ float block_reduce(float v, float* sbuf) {
     }
   }
   __syncthreads();
-  return sbuf[0];
+  float res = sbuf[0];
+  __syncthreads();
+  return res;
 }
 
 template <bool IS_MAX>
@@ -90,7 +93,9 @@ __device__ __forceinline__ float block_reduce4(float v, float* sbuf) {
     }
   }
   __syncthreads();
-  return sbuf[0];
+  float res = sbuf[0];
+  __syncthreads();
+  return res;
 }
 
 __device__ __forceinline__ void unpack8(const uint4& v, float* f) {
@@ -649,7 +654,8 @@ __global__ void __launch_bounds__(128) bwd_reg512_kernel(
   }
 }
 
-// Backward, narrow rows: dual-stage (g, y) when cols <= 4096, else single-stage.
+// Backward, narrow rows: dual-stage (g, y) when cols <= 4096, else
+// single-stage.
 __global__ void __launch_bounds__(kBlock) bwd_staged_kernel(
     const float* __restrict__ grad_out,
     const float* __restrict__ output,
@@ -900,8 +906,9 @@ void SoftmaxHalfToFloatOutImpl(
   }
 
   const bool last_dim = (dim_ == input.dim() - 1);
-  Tensor in_contig =
-      last_dim ? input.contiguous() : input.movedim(dim_, -1).contiguous();
+  Tensor in_resolved = input.resolve_neg();
+  Tensor in_contig = last_dim ? in_resolved.contiguous()
+                              : in_resolved.movedim(dim_, -1).contiguous();
   const bool direct_out = last_dim && output.is_contiguous() &&
       !output.is_neg() &&
       at::get_overlap_status(output, in_contig) == at::MemOverlapStatus::No;
@@ -957,9 +964,8 @@ void SoftmaxHalfToFloatOutImpl(
     constexpr int fchunk = 2048;
     int msplits = (cols + fchunk - 1) / fchunk;
     int splits = (cols + kChunk - 1) / kChunk;
-    Tensor scratch = at::empty(
-        {rows * msplits * 2},
-        out_buf.options().dtype(at::kFloat));
+    Tensor scratch =
+        at::empty({rows * msplits * 2}, out_buf.options().dtype(at::kFloat));
     float* pmax = scratch.data_ptr<float>();
     float* psum = pmax + rows * msplits;
     int64_t total_mblocks = rows * msplits;
@@ -968,14 +974,22 @@ void SoftmaxHalfToFloatOutImpl(
         in, pmax, psum, total_mblocks, cols, msplits, fchunk);
     C10_MUSA_KERNEL_LAUNCH_CHECK();
     fwd_apply_kernel<<<GridCount(total_blocks), kBlock, 0, stream>>>(
-        in, out, pmax, psum, total_blocks, cols, splits, kChunk, msplits,
-        is_log, vec);
+        in,
+        out,
+        pmax,
+        psum,
+        total_blocks,
+        cols,
+        splits,
+        kChunk,
+        msplits,
+        is_log,
+        vec);
     C10_MUSA_KERNEL_LAUNCH_CHECK();
   } else {
     int splits = (cols + kChunk - 1) / kChunk;
-    Tensor scratch = at::empty(
-        {rows * splits * 2},
-        out_buf.options().dtype(at::kFloat));
+    Tensor scratch =
+        at::empty({rows * splits * 2}, out_buf.options().dtype(at::kFloat));
     float* pmax = scratch.data_ptr<float>();
     float* psum = pmax + rows * splits;
     int64_t total_blocks = rows * splits;
@@ -984,8 +998,17 @@ void SoftmaxHalfToFloatOutImpl(
         in, pmax, psum, total_blocks, cols, splits, kChunk, vec);
     C10_MUSA_KERNEL_LAUNCH_CHECK();
     fwd_apply_kernel<<<GridCount(total_blocks), kBlock, 0, stream>>>(
-        in, out, pmax, psum, total_blocks, cols, splits, kChunk, splits,
-        is_log, vec);
+        in,
+        out,
+        pmax,
+        psum,
+        total_blocks,
+        cols,
+        splits,
+        kChunk,
+        splits,
+        is_log,
+        vec);
     C10_MUSA_KERNEL_LAUNCH_CHECK();
   }
 
@@ -1011,11 +1034,12 @@ void SoftmaxBackwardHalfToFloatOutImpl(
   }
 
   const bool last_dim = (dim_ == grad_output.dim() - 1);
-  Tensor g_contig = last_dim
-      ? grad_output.contiguous()
-      : grad_output.movedim(dim_, -1).contiguous();
-  Tensor y_contig =
-      last_dim ? output.contiguous() : output.movedim(dim_, -1).contiguous();
+  Tensor g_resolved = grad_output.resolve_neg();
+  Tensor y_resolved = output.resolve_neg();
+  Tensor g_contig = last_dim ? g_resolved.contiguous()
+                             : g_resolved.movedim(dim_, -1).contiguous();
+  Tensor y_contig = last_dim ? y_resolved.contiguous()
+                             : y_resolved.movedim(dim_, -1).contiguous();
   const bool direct_out = last_dim && grad_input.is_contiguous() &&
       !grad_input.is_neg() &&
       at::get_overlap_status(grad_input, g_contig) ==
@@ -1073,9 +1097,8 @@ void SoftmaxBackwardHalfToFloatOutImpl(
     C10_MUSA_KERNEL_LAUNCH_CHECK();
   } else {
     int splits = (cols + kBwdChunk - 1) / kBwdChunk;
-    Tensor scratch = at::empty(
-        {rows * splits},
-        g_contig.options().dtype(at::kFloat));
+    Tensor scratch =
+        at::empty({rows * splits}, g_contig.options().dtype(at::kFloat));
     float* pdot = scratch.data_ptr<float>();
     int64_t total_blocks = rows * splits;
     bwd_partial_kernel<<<GridCount(total_blocks), kBlock, 0, stream>>>(
@@ -1112,7 +1135,8 @@ void SoftmaxBackwardHalfToFloatOut(
     const Tensor& output,
     int64_t dim,
     const Tensor& grad_input) {
-  SoftmaxBackwardHalfToFloatOutImpl<false>(grad_output, output, dim, grad_input);
+  SoftmaxBackwardHalfToFloatOutImpl<false>(
+      grad_output, output, dim, grad_input);
 }
 
 void LogSoftmaxBackwardHalfToFloatOut(
