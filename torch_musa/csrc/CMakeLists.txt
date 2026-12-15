@@ -76,6 +76,7 @@ file(
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Activation.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Distributions.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Resize.cpp
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Sort.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Sorting.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Equal.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/TensorModeKernel.cpp
@@ -223,6 +224,9 @@ file(
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/RNN.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/ScatterGatherKernel.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/SparseBinaryOpIntersectionKernel.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Sort.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/SortImpl.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/SortStable.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Sorting.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/SoftMax.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/SparseMM.mu

@@ -22,6 +22,8 @@ input_datas = [
 dtypes = [
     torch.float16,
     torch.float32,
+    torch.float64,
+    torch.bool,
     torch.int8,
     torch.uint8,
     torch.int16,
@@ -54,6 +56,17 @@ def test_sort(input_data, dtype, descending, stable):
         test.check_result()
     test.check_out_ops()
     test.check_grad_fn()
+
+
+@pytest.mark.parametrize("options", [{}, {"stable": True}])
+def test_sort_empty_resizes_out(options):
+    source = torch.empty((2, 0), device="musa")
+    values = torch.empty(0, device="musa")
+    indices = torch.empty(0, dtype=torch.long, device="musa")
+
+    torch.sort(source, out=(values, indices), **options)
+
+    assert values.shape == indices.shape == source.shape
 
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(0)

@@ -12,7 +12,13 @@
 namespace at {
 namespace musa {
 
-extern void SortCall(Tensor&, Tensor&, const Tensor&, int64_t, bool, bool);
+extern void SortCall(
+    const Tensor&,
+    const Tensor&,
+    const Tensor&,
+    int64_t,
+    bool,
+    bool);
 
 std::tuple<Tensor, Tensor> UniqueSort(const Tensor& self, int64_t dim = -1) {
   auto self_ = self.contiguous();
