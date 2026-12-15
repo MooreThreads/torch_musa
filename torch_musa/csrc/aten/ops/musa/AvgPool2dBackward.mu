@@ -178,7 +178,8 @@ __global__ void avgpool2d_bwd_kernel(
       }
       int hstart = hstart_raw < 0 ? 0 : hstart_raw;
       int hend = hend_raw > ih ? ih : hend_raw;
-      int h_span = count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
+      int h_span =
+          count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
       if (h_span <= 0) {
         continue;
       }
@@ -276,7 +277,8 @@ __global__ void avgpool2d_bwd_kernel_flat(
       }
       int hstart = hstart_raw < 0 ? 0 : hstart_raw;
       int hend = hend_raw > ih ? ih : hend_raw;
-      int h_span = count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
+      int h_span =
+          count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
       if (h_span <= 0) {
         continue;
       }
@@ -407,19 +409,26 @@ __global__ void avgpool2d_bwd_kernel_flat_w4(
       if (jhiw < jhi) {
         jhi = jhiw;
       }
-      if (jlo < 1 && jhi > 0) a0 += c;
-      if (jlo < 2 && jhi > 1) a1 += c;
-      if (jlo < 3 && jhi > 2) a2 += c;
-      if (jlo < 4 && jhi > 3) a3 += c;
+      if (jlo < 1 && jhi > 0)
+        a0 += c;
+      if (jlo < 2 && jhi > 1)
+        a1 += c;
+      if (jlo < 3 && jhi > 2)
+        a2 += c;
+      if (jlo < 4 && jhi > 3)
+        a3 += c;
     }
   }
 
   int gi = (static_cast<int>(nc) * ih + hi) * iw + w0;
   auto gp = static_cast<typename GiPtr<DT>::type>(grad_input);
   AvgPoolElem<DT>::store(gp, gi, a0);
-  if (w0 + 1 < iw) AvgPoolElem<DT>::store(gp, gi + 1, a1);
-  if (w0 + 2 < iw) AvgPoolElem<DT>::store(gp, gi + 2, a2);
-  if (w0 + 3 < iw) AvgPoolElem<DT>::store(gp, gi + 3, a3);
+  if (w0 + 1 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 1, a1);
+  if (w0 + 2 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 2, a2);
+  if (w0 + 3 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 3, a3);
 }
 
 // 8-way register-blocked flat 1D kernel along width (SW == 1, kW >= 5).
@@ -520,27 +529,42 @@ __global__ void avgpool2d_bwd_kernel_flat_w8(
       if (jhiw < jhi) {
         jhi = jhiw;
       }
-      if (jlo < 1 && jhi > 0) a0 += c;
-      if (jlo < 2 && jhi > 1) a1 += c;
-      if (jlo < 3 && jhi > 2) a2 += c;
-      if (jlo < 4 && jhi > 3) a3 += c;
-      if (jlo < 5 && jhi > 4) a4 += c;
-      if (jlo < 6 && jhi > 5) a5 += c;
-      if (jlo < 7 && jhi > 6) a6 += c;
-      if (jlo < 8 && jhi > 7) a7 += c;
+      if (jlo < 1 && jhi > 0)
+        a0 += c;
+      if (jlo < 2 && jhi > 1)
+        a1 += c;
+      if (jlo < 3 && jhi > 2)
+        a2 += c;
+      if (jlo < 4 && jhi > 3)
+        a3 += c;
+      if (jlo < 5 && jhi > 4)
+        a4 += c;
+      if (jlo < 6 && jhi > 5)
+        a5 += c;
+      if (jlo < 7 && jhi > 6)
+        a6 += c;
+      if (jlo < 8 && jhi > 7)
+        a7 += c;
     }
   }
 
   int gi = (static_cast<int>(nc) * ih + hi) * iw + w0;
   auto gp = static_cast<typename GiPtr<DT>::type>(grad_input);
   AvgPoolElem<DT>::store(gp, gi, a0);
-  if (w0 + 1 < iw) AvgPoolElem<DT>::store(gp, gi + 1, a1);
-  if (w0 + 2 < iw) AvgPoolElem<DT>::store(gp, gi + 2, a2);
-  if (w0 + 3 < iw) AvgPoolElem<DT>::store(gp, gi + 3, a3);
-  if (w0 + 4 < iw) AvgPoolElem<DT>::store(gp, gi + 4, a4);
-  if (w0 + 5 < iw) AvgPoolElem<DT>::store(gp, gi + 5, a5);
-  if (w0 + 6 < iw) AvgPoolElem<DT>::store(gp, gi + 6, a6);
-  if (w0 + 7 < iw) AvgPoolElem<DT>::store(gp, gi + 7, a7);
+  if (w0 + 1 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 1, a1);
+  if (w0 + 2 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 2, a2);
+  if (w0 + 3 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 3, a3);
+  if (w0 + 4 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 4, a4);
+  if (w0 + 5 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 5, a5);
+  if (w0 + 6 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 6, a6);
+  if (w0 + 7 < iw)
+    AvgPoolElem<DT>::store(gp, gi + 7, a7);
 }
 
 // Generic runtime-stride kernel (3D grid).
@@ -609,7 +633,8 @@ __global__ void avgpool2d_bwd_kernel_rt(
       }
       int hstart = hstart_raw < 0 ? 0 : hstart_raw;
       int hend = hend_raw > ih ? ih : hend_raw;
-      int h_span = count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
+      int h_span =
+          count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
       if (h_span <= 0) {
         continue;
       }
@@ -709,7 +734,8 @@ __global__ void avgpool2d_bwd_kernel_flat_rt(
       }
       int hstart = hstart_raw < 0 ? 0 : hstart_raw;
       int hend = hend_raw > ih ? ih : hend_raw;
-      int h_span = count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
+      int h_span =
+          count_include_pad ? (hend_raw - hstart_raw) : (hend - hstart);
       if (h_span <= 0) {
         continue;
       }
@@ -841,7 +867,8 @@ __global__ void avgpool2d_bwd_fallback_kernel(
           pool_size = h_span_valid * (wend - wstart);
         }
         if (pool_size != 0) {
-          float g = load_elem_rt(grad_output, go_base + ph * oW + pw, dtype_code);
+          float g =
+              load_elem_rt(grad_output, go_base + ph * oW + pw, dtype_code);
           acc += g / static_cast<float>(pool_size);
         }
       }
@@ -882,85 +909,84 @@ void launch_typed(
   int key = (sH < 16 && sW < 16) ? (sH * 16 + sW) : -1;
 
   switch (key) {
-#define CASE_STRIDE(SH, SW)                                                   \
-  case (SH) * 16 + (SW):                                                      \
-    if (no_lap) {                                                             \
-      avgpool2d_bwd_nolap_kernel<DT, SH, SW><<<grid, block, 0, stream>>>(     \
-          grad_output,                                                        \
-          grad_input,                                                         \
-          static_cast<unsigned>(iH),                                          \
-          static_cast<unsigned>(iW),                                          \
-          static_cast<unsigned>(oH),                                          \
-          static_cast<unsigned>(oW),                                          \
-          inv_pool);                                                          \
-    } else if (                                                               \
-        divisor_override == 0 && kW >= 5 && SW == 1 && iW <= 128) {           \
-      unsigned int nwt = (static_cast<unsigned>(iW) + 7u) / 8u;               \
-      unsigned int tot8 = total_nc * static_cast<unsigned>(iH) * nwt;         \
-      unsigned int fb = (tot8 + 255u) / 256u;                                 \
-      avgpool2d_bwd_kernel_flat_w8<DT, SH, SW><<<fb, 256, 0, stream>>>(       \
-          grad_output,                                                        \
-          grad_input,                                                         \
-          total_nc,                                                           \
-          static_cast<unsigned>(iH),                                          \
-          static_cast<unsigned>(iW),                                          \
-          static_cast<unsigned>(oH),                                          \
-          static_cast<unsigned>(oW),                                          \
-          kH,                                                                 \
-          kW,                                                                 \
-          pH,                                                                 \
-          pW,                                                                 \
-          count_include_pad);                                                 \
-    } else if (                                                               \
-        divisor_override == 0 && kW >= 3 && (SW == 1 || SW == 2) &&           \
-        iW <= 128) {                                                          \
-      unsigned int nwt = (static_cast<unsigned>(iW) + 3u) / 4u;               \
-      unsigned int tot4 = total_nc * static_cast<unsigned>(iH) * nwt;         \
-      unsigned int fb = (tot4 + 255u) / 256u;                                 \
-      avgpool2d_bwd_kernel_flat_w4<DT, SH, SW><<<fb, 256, 0, stream>>>(       \
-          grad_output,                                                        \
-          grad_input,                                                         \
-          total_nc,                                                           \
-          static_cast<unsigned>(iH),                                          \
-          static_cast<unsigned>(iW),                                          \
-          static_cast<unsigned>(oH),                                          \
-          static_cast<unsigned>(oW),                                          \
-          kH,                                                                 \
-          kW,                                                                 \
-          pH,                                                                 \
-          pW,                                                                 \
-          count_include_pad);                                                 \
-    } else if (flat) {                                                        \
-      unsigned int fb = (total_elems + 255u) / 256u;                          \
-      avgpool2d_bwd_kernel_flat<DT, SH, SW><<<fb, 256, 0, stream>>>(          \
-          grad_output,                                                        \
-          grad_input,                                                         \
-          total_nc,                                                           \
-          static_cast<unsigned>(iH),                                          \
-          static_cast<unsigned>(iW),                                          \
-          static_cast<unsigned>(oH),                                          \
-          static_cast<unsigned>(oW),                                          \
-          kH,                                                                 \
-          kW,                                                                 \
-          pH,                                                                 \
-          pW,                                                                 \
-          count_include_pad,                                                  \
-          divisor_override);                                                  \
-    } else {                                                                  \
-      avgpool2d_bwd_kernel<DT, SH, SW><<<grid, block, 0, stream>>>(           \
-          grad_output,                                                        \
-          grad_input,                                                         \
-          static_cast<unsigned>(iH),                                          \
-          static_cast<unsigned>(iW),                                          \
-          static_cast<unsigned>(oH),                                          \
-          static_cast<unsigned>(oW),                                          \
-          kH,                                                                 \
-          kW,                                                                 \
-          pH,                                                                 \
-          pW,                                                                 \
-          count_include_pad,                                                  \
-          divisor_override);                                                  \
-    }                                                                         \
+#define CASE_STRIDE(SH, SW)                                                \
+  case (SH) * 16 + (SW):                                                   \
+    if (no_lap) {                                                          \
+      avgpool2d_bwd_nolap_kernel<DT, SH, SW><<<grid, block, 0, stream>>>(  \
+          grad_output,                                                     \
+          grad_input,                                                      \
+          static_cast<unsigned>(iH),                                       \
+          static_cast<unsigned>(iW),                                       \
+          static_cast<unsigned>(oH),                                       \
+          static_cast<unsigned>(oW),                                       \
+          inv_pool);                                                       \
+    } else if (divisor_override == 0 && kW >= 5 && SW == 1 && iW <= 128) { \
+      unsigned int nwt = (static_cast<unsigned>(iW) + 7u) / 8u;            \
+      unsigned int tot8 = total_nc * static_cast<unsigned>(iH) * nwt;      \
+      unsigned int fb = (tot8 + 255u) / 256u;                              \
+      avgpool2d_bwd_kernel_flat_w8<DT, SH, SW><<<fb, 256, 0, stream>>>(    \
+          grad_output,                                                     \
+          grad_input,                                                      \
+          total_nc,                                                        \
+          static_cast<unsigned>(iH),                                       \
+          static_cast<unsigned>(iW),                                       \
+          static_cast<unsigned>(oH),                                       \
+          static_cast<unsigned>(oW),                                       \
+          kH,                                                              \
+          kW,                                                              \
+          pH,                                                              \
+          pW,                                                              \
+          count_include_pad);                                              \
+    } else if (                                                            \
+        divisor_override == 0 && kW >= 3 && (SW == 1 || SW == 2) &&        \
+        iW <= 128) {                                                       \
+      unsigned int nwt = (static_cast<unsigned>(iW) + 3u) / 4u;            \
+      unsigned int tot4 = total_nc * static_cast<unsigned>(iH) * nwt;      \
+      unsigned int fb = (tot4 + 255u) / 256u;                              \
+      avgpool2d_bwd_kernel_flat_w4<DT, SH, SW><<<fb, 256, 0, stream>>>(    \
+          grad_output,                                                     \
+          grad_input,                                                      \
+          total_nc,                                                        \
+          static_cast<unsigned>(iH),                                       \
+          static_cast<unsigned>(iW),                                       \
+          static_cast<unsigned>(oH),                                       \
+          static_cast<unsigned>(oW),                                       \
+          kH,                                                              \
+          kW,                                                              \
+          pH,                                                              \
+          pW,                                                              \
+          count_include_pad);                                              \
+    } else if (flat) {                                                     \
+      unsigned int fb = (total_elems + 255u) / 256u;                       \
+      avgpool2d_bwd_kernel_flat<DT, SH, SW><<<fb, 256, 0, stream>>>(       \
+          grad_output,                                                     \
+          grad_input,                                                      \
+          total_nc,                                                        \
+          static_cast<unsigned>(iH),                                       \
+          static_cast<unsigned>(iW),                                       \
+          static_cast<unsigned>(oH),                                       \
+          static_cast<unsigned>(oW),                                       \
+          kH,                                                              \
+          kW,                                                              \
+          pH,                                                              \
+          pW,                                                              \
+          count_include_pad,                                               \
+          divisor_override);                                               \
+    } else {                                                               \
+      avgpool2d_bwd_kernel<DT, SH, SW><<<grid, block, 0, stream>>>(        \
+          grad_output,                                                     \
+          grad_input,                                                      \
+          static_cast<unsigned>(iH),                                       \
+          static_cast<unsigned>(iW),                                       \
+          static_cast<unsigned>(oH),                                       \
+          static_cast<unsigned>(oW),                                       \
+          kH,                                                              \
+          kW,                                                              \
+          pH,                                                              \
+          pW,                                                              \
+          count_include_pad,                                               \
+          divisor_override);                                               \
+    }                                                                      \
     break;
     CASE_STRIDE(1, 1)
     CASE_STRIDE(1, 2)
@@ -1107,9 +1133,9 @@ void AvgPool2dBackwardKernelMUSA(
 
   bool no_lap =
       (sH == kH && sW == kW && pH == 0 && pW == 0 &&
-       input_height == output_height * sH &&
-       input_width == output_width * sW);
-  float inv_pool = 1.0f /
+       input_height == output_height * sH && input_width == output_width * sW);
+  float inv_pool =
+      1.0f /
       static_cast<float>(
           divisor_override != 0 ? divisor_override : int64_t{kH} * kW);
 

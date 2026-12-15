@@ -203,16 +203,14 @@ def test_avgpool2d_backward_layouts_low_precision(dtype, layout):
     y_musa = pool(x_musa)
     grad_out = torch.randn(y_cpu.shape, dtype=dtype)
     if layout == "strided":
-        grad_out_m = (
-            torch.randn(
-                grad_out.shape[0] * 2,
-                grad_out.shape[1],
-                grad_out.shape[2],
-                grad_out.shape[3],
-                dtype=dtype,
-                device="musa",
-            )[::2]
-        )
+        grad_out_m = torch.randn(
+            grad_out.shape[0] * 2,
+            grad_out.shape[1],
+            grad_out.shape[2],
+            grad_out.shape[3],
+            dtype=dtype,
+            device="musa",
+        )[::2]
         grad_out_m.copy_(grad_out.to("musa"))
     else:
         grad_out_m = grad_out.to("musa", memory_format=torch.channels_last)
@@ -231,7 +229,7 @@ def test_avgpool2d_backward_layouts_low_precision(dtype, layout):
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_avgpool2d_backward_out_and_alias_low_precision(dtype):
+def test_avgpool2d_bwd_out_and_alias_low_precision(dtype):
     torch.manual_seed(13)
     x_cpu = torch.randn(2, 4, 10, 10, dtype=dtype)
     go_cpu = torch.randn(2, 4, 10, 10, dtype=dtype)

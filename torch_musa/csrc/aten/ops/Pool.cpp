@@ -646,10 +646,9 @@ Tensor& AvgPool2dOutBwd(
 
   if (dtype == at::ScalarType::Half || dtype == at::ScalarType::BFloat16) {
     c10::musa::MUSAGuard device_guard(grad_output.device());
-    Tensor grad_output_contig = grad_output.contiguous();
-    bool direct_out =
-        grad_input.is_contiguous(at::MemoryFormat::Contiguous) &&
-        !grad_input.is_alias_of(grad_output_contig);
+    Tensor grad_output_contig = grad_output.resolve_neg().contiguous();
+    bool direct_out = grad_input.is_contiguous(at::MemoryFormat::Contiguous) &&
+        !grad_input.is_neg() && !grad_input.is_alias_of(grad_output_contig);
     Tensor grad_input_buf = direct_out
         ? grad_input
         : at::empty(
@@ -692,8 +691,8 @@ Tensor AvgPool2dBwd(
     bool count_include_pad,
     c10::optional<int64_t> divisor_override) {
   auto memory_format = input.suggest_memory_format();
-  Tensor grad_input = at::empty(
-      input.sizes(), input.options().memory_format(memory_format));
+  Tensor grad_input =
+      at::empty(input.sizes(), input.options().memory_format(memory_format));
   auto result = AvgPool2dOutBwd(
       grad_output,
       input,
