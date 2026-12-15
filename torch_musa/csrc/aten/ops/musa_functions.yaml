@@ -28,6 +28,11 @@
   dispatch:
     PrivateUse1: AMinOut
 
+- func: sort.stable
+- func: sort.values_stable
+  dispatch:
+    PrivateUse1: SortStableOut
+
 - func: softplus_backward
 - func: softplus_backward.grad_input
 
@@ -2014,14 +2019,20 @@
     PrivateUse1: PowTensorOut
 
 - func: bucketize.Tensor
+  device_check: ExactSame
+  device_guard: True
   dispatch:
     PrivateUse1: Bucketize
 
 - func: bucketize.Tensor_out
+  device_check: ExactSame
+  device_guard: True
   dispatch:
     PrivateUse1: BucketizeOut
 
 - func: bucketize.Scalar
+  device_check: ExactSame
+  device_guard: True
   dispatch:
     PrivateUse1: Bucketize
 
@@ -3667,28 +3678,6 @@
 - func: log_sigmoid_backward
   dispatch:
     PrivateUse1: LogSigmoidBackward
-
-- func: sort
-  dispatch:
-    PrivateUse1: Sort
-
-- func: sort.values
-  dispatch:
-    PrivateUse1: SortOut
-
-- func: sort.stable
-  dispatch:
-    PrivateUse1: SortStable
-
-- func: sort.values_stable
-  structured: false
-  dispatch:
-    PrivateUse1: SortStableOut
-
-- func: argsort.stable
-  dispatch:
-    PrivateUse1: ArgsortStable
-
 
 - func: kthvalue.values
   device_check: ExactSame
