@@ -24,6 +24,28 @@ void LogSoftmaxBackwardDoubleOut(
     int64_t dim,
     const Tensor& grad_input);
 
+void SoftmaxHalfToFloatOut(
+    const Tensor& input,
+    int64_t dim,
+    const Tensor& output);
+
+void LogSoftmaxHalfToFloatOut(
+    const Tensor& input,
+    int64_t dim,
+    const Tensor& output);
+
+void SoftmaxBackwardHalfToFloatOut(
+    const Tensor& grad_output,
+    const Tensor& output,
+    int64_t dim,
+    const Tensor& grad_input);
+
+void LogSoftmaxBackwardHalfToFloatOut(
+    const Tensor& grad_output,
+    const Tensor& output,
+    int64_t dim,
+    const Tensor& grad_input);
+
 } // namespace at::musa
 
 namespace at::native {
