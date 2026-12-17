@@ -206,3 +206,112 @@ def test_softmax_bf16(config, functor):
         input_tensor = input_tensor.to(memory_format=torch.channels_last)
     test.check_result({"input": input_tensor}, train=True)
     test.check_grad_fn(bf16=True)
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.softmax, torch.log_softmax])
+@pytest.mark.parametrize(
+    "shape, dim",
+    [
+        ((), 0),
+        ((4, 0), -1),
+        ((3, 5, 7), 1),
+        ((8, 512), -1),
+        ((8, 1024), -1),
+        ((4, 2048), -1),
+        ((2, 6000), -1),
+        ((2, 9003), -1),
+        ((2, 16384), -1),
+        ((2, 32768), -1),
+    ],
+)
+def test_softmax_half_to_float(func, shape, dim):
+    torch.manual_seed(42)
+    cpu_input = torch.randn(shape, dtype=torch.float16)
+    musa_input = cpu_input.to("musa").requires_grad_()
+    cpu_ref = cpu_input.float().requires_grad_()
+
+    expected = func(cpu_ref, dim=dim)
+    actual = func(musa_input, dim=dim, dtype=torch.float32)
+    assert actual.dtype == torch.float32
+
+    grad = torch.randn_like(expected)
+    expected.backward(grad)
+    actual.backward(grad.to("musa"))
+    assert musa_input.grad.dtype == torch.float16
+
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(
+        musa_input.grad.cpu().float(), cpu_ref.grad, rtol=5e-3, atol=5e-3
+    )
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.softmax, torch.log_softmax])
+def test_softmax_half_to_float_causal_mask_wide(func):
+    """Ensure -inf suffix chunks in wide split-row softmax do not produce NaNs."""
+    torch.manual_seed(17)
+    cpu_input = torch.randn((2, 12288), dtype=torch.float16)
+    cpu_input[0, 100:] = float("-inf")
+    cpu_input[1, 5000:] = float("-inf")
+
+    musa_input = cpu_input.to("musa").requires_grad_()
+    cpu_ref = cpu_input.float().requires_grad_()
+
+    expected = func(cpu_ref, dim=-1)
+    actual = func(musa_input, dim=-1, dtype=torch.float32)
+    assert actual.dtype == torch.float32
+    assert not torch.isnan(actual).any()
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-4, atol=1e-4)
+
+    grad = torch.randn_like(expected)
+    grad[0, 100:] = 0.0
+    grad[1, 5000:] = 0.0
+    expected.backward(grad)
+    actual.backward(grad.to("musa"))
+    assert not torch.isnan(musa_input.grad).any()
+    torch.testing.assert_close(
+        musa_input.grad.cpu().float(), cpu_ref.grad, rtol=5e-3, atol=5e-3
+    )
+
+
+@testing.test_on_nonzero_card_if_multiple_musa_device(1)
+@pytest.mark.parametrize("func", [torch.softmax, torch.log_softmax])
+@pytest.mark.parametrize("negative_view", [False, True])
+def test_softmax_half_to_float_strided_out(func, negative_view):
+    torch.manual_seed(23)
+    data = torch.randn(5, 7, dtype=torch.float16)
+    grad = torch.randn(5, 7, dtype=torch.float32)
+    cpu_input = data.T.float()
+    cpu_grad = grad.T
+    musa_input = data.to("musa").T
+    musa_grad = grad.to("musa").T
+    out = torch.empty_strided(
+        musa_input.shape, (1, 14), device="musa", dtype=torch.float32
+    )
+    grad_input = torch.empty_strided(
+        musa_input.shape, (1, 14), device="musa", dtype=torch.float16
+    )
+    if negative_view:
+        cpu_input = torch._neg_view(cpu_input)
+        cpu_grad = torch._neg_view(cpu_grad)
+        musa_input = torch._neg_view(musa_input)
+        musa_grad = torch._neg_view(musa_grad)
+        out = torch._neg_view(out)
+        grad_input = torch._neg_view(grad_input)
+
+    expected = func(cpu_input.requires_grad_(), dim=-1)
+    expected.backward(cpu_grad)
+
+    aten_func = getattr(torch.ops.aten, f"_{func.__name__}")
+    assert aten_func.out(musa_input, -1, True, out=out) is out
+    backward = getattr(torch.ops.aten, f"_{func.__name__}_backward_data")
+    bwd_kwargs = (
+        {"out": grad_input} if func == torch.log_softmax else {"grad_input": grad_input}
+    )
+    assert backward.out(musa_grad, out, -1, torch.float16, **bwd_kwargs) is grad_input
+    assert out.stride() == grad_input.stride() == (1, 14)
+    torch.testing.assert_close(out.cpu(), expected, rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(
+        grad_input.cpu().float(), cpu_input.grad, rtol=5e-3, atol=5e-3
+    )
