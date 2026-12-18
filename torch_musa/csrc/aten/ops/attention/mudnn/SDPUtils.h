@@ -188,9 +188,11 @@ inline bool check_musa_attention_input(
     }
   }
 
-  // mutlass tme require head dim % 8 == 0
-  if ((enable && has_dropout) &&
-      !(qk_head_dim % 8 == 0 && v_head_dim % 8 == 0)) {
+  // muDNN / mutlass FlashAttention requires head_dim % 8 == 0 even without
+  // dropout: odd head_dim (e.g. 65) raises inside the kernel, and even
+  // non-8-aligned head_dims (e.g. 78, 90, 100) silently corrupt dQ/dK
+  // gradients in MuDNNFlashSDPABwd (see #162).
+  if (enable && !(qk_head_dim % 8 == 0 && v_head_dim % 8 == 0)) {
     enable = false;
   }
 
