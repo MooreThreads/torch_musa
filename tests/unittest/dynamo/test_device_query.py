@@ -47,3 +47,13 @@ class TestDeviceQuery:
 
     def test_props_are_constant(self):
         assert torch_musa._MUSAC._MusaDeviceProperties in common_constant_types
+
+    def test_bf16_emulation_flag(self, monkeypatch):
+        def emulation_only(including_emulation=True):
+            return including_emulation
+
+        monkeypatch.setattr(torch.musa, "is_bf16_supported", emulation_only)
+        query = torch_musa._dynamo.MusaInterface.is_bf16_supported
+        assert not query()
+        assert not query(including_emulation=False)
+        assert query(including_emulation=True)
