@@ -15,7 +15,12 @@ from torch.testing._internal.common_utils import (
 )
 from torch._inductor.utils import fresh_inductor_cache, run_and_get_code
 import torch_musa
+from torch_musa import mttx
 from torch_musa.testing.base_test_tool import _HAS_TRITON
+
+requires_mttx = pytest.mark.skipif(
+    not mttx.is_available(), reason="MTTX requires MUSA rc5.3.0 or newer"
+)
 
 
 @instantiate_parametrized_tests
@@ -61,6 +66,27 @@ class TestCodegenTriton(TorchTestCase):
             ).decode()
 
             self.assertTrue(len(bench_output) > 0)
+
+    @requires_mttx
+    @inductor_config.patch("annotate_training", True)
+    def test_annotate_training_mttx(self):
+        def _add(a, b):
+            return a + b
+
+        a = torch.randn((8, 8), device="musa")
+        b = torch.randn((8, 8), device="musa")
+        expected = _add(a, b)
+
+        with fresh_inductor_cache():
+            result, (code,) = run_and_get_code(
+                torch.compile(_add, fullgraph=True), a, b
+            )
+
+        self.assertEqual(result, expected)
+        self.assertNotIn("from torch.cuda import nvtx", code)
+        self.assertIn("nvtx = torch.musa.mttx", code)
+        self.assertIn("nvtx._device_range_start(", code)
+        self.assertIn("nvtx._device_range_end(", code)
 
     @inductor_config.patch("allow_buffer_reuse", True)
     def test_triton_input_buffer_reuse(self):
