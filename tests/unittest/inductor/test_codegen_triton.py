@@ -93,9 +93,11 @@ class TestCodegenTriton(TorchTestCase):
         """Reuse Triton kernel buffers while keeping the required allocations."""
         from torch.testing._internal.triton_utils import mul2_kernel
 
+        numel = 10
+
         def _mul2(x):
             y = torch.empty_like(x)
-            mul2_kernel[(10,)](
+            mul2_kernel[(numel,)](
                 in_ptr0=x,
                 out_ptr=y,
                 n_elements=x.numel(),
@@ -103,7 +105,6 @@ class TestCodegenTriton(TorchTestCase):
             )
             return y
 
-        @torch.compile
         def f(x):
             for _ in range(4):
                 # The output of one kernel is the input to the next kernel, but
@@ -111,9 +112,10 @@ class TestCodegenTriton(TorchTestCase):
                 x = _mul2(x)
             return x + 1
 
-        x = torch.randn(10, device="musa", dtype=torch.float32)
+        x = torch.randn(numel, device="musa", dtype=torch.float32)
         eager_out = f(x)
-        compiled_out, (code,) = run_and_get_code(torch.compile(f), x)
+        with fresh_inductor_cache():
+            compiled_out, (code,) = run_and_get_code(torch.compile(f), x)
         self.assertEqual(compiled_out, eager_out)
 
         # Check that we're allocating the minimal # of buffers.
@@ -121,7 +123,8 @@ class TestCodegenTriton(TorchTestCase):
             num_bufs_allocated = code.count("aoti_torch_empty_strided(")
         else:
             num_bufs_allocated = code.count(
-                f" = empty_strided((10, ), (1, ), device='{x.device.type}', dtype=torch.float32)"
+                f" = empty_strided(({numel}, ), (1, ), "
+                f"device='{x.device.type}', dtype=torch.float32)"
             )
         self.assertEqual(num_bufs_allocated, 2)
 
