@@ -7,6 +7,7 @@ must happen before any test module is collected.
 import os
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -50,6 +51,7 @@ def run_python_with_compat(code, extra_env=None, timeout=300):
         capture_output=True,
         text=True,
         env=env,
+        cwd=tempfile.gettempdir(),
         timeout=timeout,
         check=False,
     )

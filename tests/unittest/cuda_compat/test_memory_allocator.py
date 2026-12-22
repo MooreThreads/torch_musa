@@ -123,6 +123,7 @@ print("freed_both", free_cnt.value)
         capture_output=True,
         text=True,
         env=env,
+        cwd=tmp_path,
         timeout=300,
         check=False,
     )
