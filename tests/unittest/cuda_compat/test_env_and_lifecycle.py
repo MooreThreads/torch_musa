@@ -5,6 +5,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -120,6 +121,7 @@ def test_manual_import_applies_layer_without_env_var():
         capture_output=True,
         text=True,
         env=env,
+        cwd=tempfile.gettempdir(),
         timeout=300,
         check=False,
     )
