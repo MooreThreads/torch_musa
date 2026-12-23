@@ -1,6 +1,6 @@
 """Register MUSA backend for Inductor"""
 
-# pylint:disable=import-outside-toplevel,W0718,C0103,W0612,C0413
+# pylint:disable=import-outside-toplevel,broad-exception-caught,wrong-import-position
 
 import torch
 from torch._inductor import config
@@ -69,38 +69,29 @@ def _init_inductor_backend_registration():
 
 
 def _prepatch_triton_attrs_descriptor_for_torch25():
+    """Put back the ``AttrsDescriptor`` torch 2.5 imports but newer Triton dropped."""
     import importlib
+    from dataclasses import dataclass, is_dataclass
 
     try:
         from packaging.version import Version
 
         if Version(torch.__version__).release[:2] != (2, 5):
             return
+        compiler = importlib.import_module("triton.compiler.compiler")
     except Exception:
         return
 
-    try:
-        tbc = importlib.import_module("triton.backends.compiler")
-    except Exception:
-        tbc = None
-
-    try:
-        tcc = importlib.import_module("triton.compiler.compiler")
-    except Exception:
+    descriptor = getattr(compiler, "AttrsDescriptor", None)
+    if descriptor is not None and is_dataclass(descriptor):
         return
 
-    from dataclasses import dataclass, is_dataclass
+    @dataclass
+    class _LegacyAttrsDescriptor:
+        divisible_by_16: tuple = ()
+        equal_to_1: tuple = ()
 
-    if tcc is not None:
-        AD_real = getattr(tcc, "AttrsDescriptor", None)
-        if AD_real is None or not is_dataclass(AD_real):
-
-            @dataclass
-            class _LegacyAttrsDescriptor:
-                divisible_by_16: tuple = ()
-                equal_to_1: tuple = ()
-
-            setattr(tcc, "AttrsDescriptor", _LegacyAttrsDescriptor)
+    compiler.AttrsDescriptor = _LegacyAttrsDescriptor
 
 
 # `has_triton` might be called before our inductor backend registration (we use lazy
