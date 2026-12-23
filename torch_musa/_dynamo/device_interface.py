@@ -82,4 +82,4 @@ class MusaInterface(DeviceInterface):
 
     @staticmethod
     def is_bf16_supported(including_emulation: bool = False) -> bool:
-        return torch.musa.is_bf16_supported()
+        return torch.musa.is_bf16_supported(including_emulation)
