@@ -32,10 +32,6 @@
 #include <ATen/ops/aminmax_native.h>
 #include <ATen/ops/any_meta.h>
 #include <ATen/ops/any_native.h>
-#include <ATen/ops/argmax_meta.h>
-#include <ATen/ops/argmax_native.h>
-#include <ATen/ops/argmin_meta.h>
-#include <ATen/ops/argmin_native.h>
 #include <ATen/ops/cat.h>
 #include <ATen/ops/complex.h>
 #include <ATen/ops/cummax.h>
@@ -406,6 +402,14 @@ Tensor& SumIntListOut(
     return output;
   }
 
+  if (self.scalar_type() == ScalarType::Double ||
+      output_dtype == ScalarType::Double) {
+    auto iter = at::native::make_reduction(
+        "sum", output, self, dim, keepdim, output_dtype);
+    at::native::sum_stub(at::kPrivateUse1, iter);
+    return output;
+  }
+
   const auto self_orig_dtype = self.scalar_type();
   auto self_target_dtype = self_orig_dtype;
   auto self_proxy_type = ProxyType::REF;
@@ -758,90 +762,6 @@ Tensor& AnyDimsOut(
   return out;
 }
 
-void ReduceIndicesCall(
-    Tensor& output,
-    Tensor& indices,
-    const Tensor& self,
-    int64_t dim,
-    ::musa::dnn::Reduce::Mode m) {
-  TORCH_CHECK(
-      self.scalar_type() == output.scalar_type(),
-      "scalar_type of in&out must be the same, but got: ",
-      self.scalar_type(),
-      " and: ",
-      output.scalar_type());
-
-  c10::musa::MUSAGuard device(self.device());
-  Tensor out_tmp = FormatContiguous(output, at::MemoryFormat::Contiguous);
-  Tensor indices_tmp = FormatContiguous(indices, at::MemoryFormat::Contiguous);
-
-  auto out = CreateMUTensor(out_tmp);
-  auto ids = CreateMUTensor(indices_tmp);
-  auto in = CreateMUTensor(self, /*permute_if_not_contiguous=*/false);
-
-  muHandle& h = GetMudnnHandle();
-  ::musa::dnn::Reduce r;
-  int dim_int = dim;
-  SetReduce(r, m, 1, &dim_int);
-  CHECK_MUDNN_STATUS(
-      r.RunWithIndices(h, out, ids, in, InternalMemAlloc), "RunWithIndices");
-
-  if (C10_UNLIKELY(!output.is_same(out_tmp))) {
-    output.copy_(out_tmp);
-  }
-  if (C10_UNLIKELY(!indices.is_same(indices_tmp))) {
-    indices.copy_(indices_tmp);
-  }
-}
-
-void ReduceIndicesOnlyCall(
-    Tensor& output,
-    const Tensor& self,
-    int64_t dim,
-    ::musa::dnn::Reduce::Mode m) {
-  c10::musa::MUSAGuard device(self.device());
-
-  Tensor out_tmp = FormatContiguous(output, at::MemoryFormat::Contiguous);
-  auto out = CreateMUTensor(out_tmp);
-  auto in = CreateMUTensor(self, /*permute_if_not_contiguous=*/false);
-
-  muHandle& h = GetMudnnHandle();
-  ::musa::dnn::Reduce r;
-  int dim_int = dim;
-  SetReduce(r, m, 1, &dim_int);
-  CHECK_MUDNN_STATUS(r.RunIndices(h, out, in, InternalMemAlloc), "RunIndices");
-  if (C10_UNLIKELY(!output.is_same(out_tmp))) {
-    output.copy_(out_tmp);
-  }
-}
-
-std::tuple<Tensor, Tensor> ReductionIndices(
-    const Tensor& self,
-    int64_t dim,
-    bool keepdim,
-    ::musa::dnn::Reduce::Mode m) {
-  dim = maybe_wrap_dim(dim, self.dim());
-
-  IntArrayRef dims(dim);
-  DimVector dims_vec(dims);
-  maybe_wrap_dims(dims_vec, self.dim());
-  auto shape = at::meta::get_reduction_shape(self, dims_vec, keepdim);
-
-  auto out_dtype = self.scalar_type();
-  Tensor output = at::empty(shape, self.options().dtype(out_dtype));
-  Tensor indices = at::empty(shape, self.options().dtype(kLong));
-
-  if (C10_UNLIKELY(self.numel() == 0)) {
-    TORCH_CHECK(
-        self.size(dim) != 0,
-        "Expected reduction dim to have non-zero size for input.numel()==0.");
-    return std::make_tuple(output, indices);
-  }
-
-  ReduceIndicesCall(output, indices, self, dim, m);
-  return std::make_tuple(output, indices);
-}
-
 Tensor MaxAllCall(const Tensor& self, ::musa::dnn::Reduce::Mode m) {
   auto out_dtype = self.scalar_type();
   // torch.max call reudce_all according to out.dim
@@ -877,40 +797,6 @@ Tensor& MaxUnaryOut(const Tensor& self, Tensor& out) {
   c10::musa::MUSAGuard device_guard(self.device());
   MaxMinAllOutCall(self, out, ::musa::dnn::Reduce::Mode::MAX);
   return out;
-}
-
-std::tuple<Tensor, Tensor> MaxDim(
-    const Tensor& self,
-    int64_t dim,
-    bool keepdim) {
-  return ReductionIndices(self, dim, keepdim, ::musa::dnn::Reduce::Mode::MAX);
-}
-
-std::tuple<Tensor&, Tensor&> MaxDimMax(
-    const Tensor& self,
-    int64_t dim,
-    bool keepdim,
-    Tensor& output,
-    Tensor& indices) {
-  dim = maybe_wrap_dim(dim, self.dim());
-  IntArrayRef dims(dim);
-  DimVector dims_vec(dims);
-  maybe_wrap_dims(dims_vec, self.dim());
-  auto shape = at::meta::get_reduction_shape(self, dims_vec, keepdim);
-  if (0 == output.numel()) {
-    at::native::resize_output(output, shape);
-  }
-  if (0 == indices.numel()) {
-    at::native::resize_output(indices, shape);
-  }
-  if (C10_UNLIKELY(self.numel() == 0)) {
-    TORCH_CHECK(
-        self.size(dim) != 0,
-        "Expected reduction dim to have non-zero size for input.numel()==0.");
-    return std::tuple<Tensor&, Tensor&>(output, indices);
-  }
-  ReduceIndicesCall(output, indices, self, dim, ::musa::dnn::Reduce::Mode::MAX);
-  return std::tuple<Tensor&, Tensor&>(output, indices);
 }
 
 Tensor All(const Tensor& self) {
@@ -977,54 +863,6 @@ Tensor& AllDimsOut(
   return out;
 }
 
-void ArgMinOrMaxOutTemplate(
-    const Tensor& self,
-    c10::optional<int64_t> dim,
-    Tensor& result,
-    ::musa::dnn::Reduce::Mode m) {
-  if (self.numel() == 0) {
-    return;
-  }
-
-  using Proxy = c10::MaybeOwned<Tensor>;
-  Proxy in;
-  int64_t dim_ = 0;
-
-  if (dim.has_value()) {
-    dim_ = maybe_wrap_dim(dim.value(), self.dim());
-
-    if (self.size(dim_) == 1) {
-      result.fill_(0);
-      return;
-    }
-    in = Proxy::borrowed(self);
-  } else {
-    in = Proxy::owned(self.reshape({-1}));
-  }
-
-  ReduceIndicesOnlyCall(result, *in, dim_, m);
-}
-
-TORCH_IMPL_FUNC(argmax_out_musa)
-(const Tensor& self,
- c10::optional<int64_t> dim,
- bool keepdim,
- const Tensor& result) {
-  (void)keepdim;
-  ArgMinOrMaxOutTemplate(
-      self, dim, const_cast<Tensor&>(result), ::musa::dnn::Reduce::Mode::MAX);
-}
-
-TORCH_IMPL_FUNC(argmin_out_musa)
-(const Tensor& self,
- c10::optional<int64_t> dim,
- bool keepdim,
- const Tensor& result) {
-  (void)keepdim;
-  ArgMinOrMaxOutTemplate(
-      self, dim, const_cast<Tensor&>(result), ::musa::dnn::Reduce::Mode::MIN);
-}
-
 Tensor MinAllCall(const Tensor& self, ::musa::dnn::Reduce::Mode m) {
   auto out_dtype = self.scalar_type();
   // torch.min call reudce_all according to out.dim
@@ -1048,24 +886,6 @@ Tensor& MinUnaryOut(const Tensor& self, Tensor& out) {
   c10::musa::MUSAGuard device_guard(self.device());
   MaxMinAllOutCall(self, out, ::musa::dnn::Reduce::Mode::MIN);
   return out;
-}
-
-std::tuple<Tensor, Tensor> MinDim(
-    const Tensor& self,
-    int64_t dim,
-    bool keepdim) {
-  return ReductionIndices(self, dim, keepdim, ::musa::dnn::Reduce::Mode::MIN);
-}
-
-std::tuple<Tensor&, Tensor&> MinDimMin(
-    const Tensor& self,
-    int64_t dim,
-    bool keepdim,
-    Tensor& output,
-    Tensor& indices) {
-  UNUSED(keepdim);
-  ReduceIndicesCall(output, indices, self, dim, ::musa::dnn::Reduce::Mode::MIN);
-  return std::tuple<Tensor&, Tensor&>(output, indices);
 }
 
 } // namespace musa

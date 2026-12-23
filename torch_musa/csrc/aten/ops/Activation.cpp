@@ -1,6 +1,7 @@
 #include <ATen/Config.h>
 #include <ATen/native/Activation.h>
 #include <ATen/native/BinaryOps.h>
+#include <ATen/native/TensorCompare.h>
 #include <ATen/native/UnaryOps.h>
 // clang-format off
 // Some classes in NativeFunctions.h require the corrosponding definition in Exception.h
@@ -32,9 +33,6 @@
 
 namespace at {
 
-namespace native {
-extern void neg_kernel_cuda(TensorIteratorBase& iter);
-} // namespace native
 namespace musa {
 
 using UNARY_MODE = ::musa::dnn::Unary::Mode;
@@ -385,13 +383,43 @@ void UnaryOut(
 #define DEFINE_ACTIVATE_OP(op_name, mode) \
   DEFINE_ACTIVATE_OP_ARGS(op_name, mode, 0., 0.)
 
-DEFINE_ACTIVATE_OP(Relu, UNARY_MODE::RELU)
 DEFINE_ACTIVATE_OP(Silu, UNARY_MODE::SILU)
-DEFINE_ACTIVATE_OP(Round, UNARY_MODE::ROUND)
 DEFINE_ACTIVATE_OP(Mish, UNARY_MODE::MISH)
 DEFINE_ACTIVATE_OP(Abs, UNARY_MODE::ABS)
 DEFINE_ACTIVATE_OP(HardSwish, UNARY_MODE::HARDSWISH)
 DEFINE_ACTIVATE_OP_ARGS(HardSigmoid, UNARY_MODE::HARDSIGMOID, 0.166667, 0.5)
+
+static void SetRelu(::musa::dnn::Unary& op) {
+  SetUnary(op, UNARY_MODE::RELU);
+}
+
+Tensor& ReluOut(const Tensor& self, Tensor& out) {
+  const c10::musa::MUSAGuard guard(self.device());
+  TORCH_CHECK(
+      self.scalar_type() != kBool, "Boolean inputs not supported for relu");
+  if (c10::isIntegralType(self.scalar_type(), false)) {
+    auto iter = TensorIterator::unary_op(out, self);
+    at::native::clamp_min_scalar_stub(iter.device_type(), iter, Scalar(0));
+  } else if (self.is_same(out)) {
+    Unary_(__func__, out, SetRelu);
+  } else {
+    UnaryOut(__func__, out, self, SetRelu);
+  }
+  return out;
+}
+
+Tensor Relu(const Tensor& self) {
+  if (c10::isIntegralType(self.scalar_type(), true)) {
+    auto out = at::empty_like(self);
+    return ReluOut(self, out);
+  }
+  const c10::musa::MUSAGuard guard(self.device());
+  return UnaryImpl(__func__, self, SetRelu);
+}
+
+Tensor& Relu_(Tensor& self) {
+  return ReluOut(self, self);
+}
 
 #define SCALAR_COMPARISON(op_name, mode)                         \
   Tensor& op_name##Out(                                          \
@@ -504,93 +532,6 @@ Tensor& GeluOut(
   return output;
 }
 
-void NegCall(
-    const std::string& op_name,
-    Tensor& out,
-    const Tensor& self,
-    const c10::optional<Scalar>& val,
-    bool self_output = false) {
-  const auto t_type = self.scalar_type();
-  if (self.is_complex()) {
-    auto iter = TensorIteratorConfig()
-                    .add_output(out)
-                    .add_const_input(self)
-                    .resize_outputs(false)
-                    .check_all_same_dtype(false)
-                    .check_all_same_device(false)
-                    .build();
-    at::native::neg_kernel_cuda(iter);
-    return;
-  }
-  Tensor input;
-  const bool isT =
-      IsTranspose(self, false) && (self_output || IsTranspose(out, false));
-  at::MemoryFormat output_memory_format;
-
-  if (isT) {
-    out.transpose_(-1, -2);
-    input = self_output ? self : self.transpose(-1, -2);
-    output_memory_format = out.suggest_memory_format();
-  } else {
-    output_memory_format = out.suggest_memory_format();
-    input =
-        (self_output || (self.suggest_memory_format() == output_memory_format))
-        ? self
-        : FormatContiguous(self, output_memory_format);
-  }
-  switch (t_type) {
-    case ScalarType::Float:
-    case ScalarType::Half:
-    case ScalarType::BFloat16:
-    case ScalarType::Double: {
-      const double alpha = val.value().to<double>();
-      UnaryCall(op_name, out, input, [&](::musa::dnn::Unary& op) {
-        SetUnary(op, UNARY_MODE::MUL, alpha);
-      });
-      break;
-    }
-    case ScalarType::Char:
-    case ScalarType::Short:
-    case ScalarType::Int:
-    case ScalarType::Long: {
-      const int64_t alpha = val.value().to<int64_t>();
-      UnaryCall(op_name, out, input, [&](::musa::dnn::Unary& op) {
-        SetUnary(op, UNARY_MODE::MUL, alpha);
-      });
-      break;
-    }
-    default:
-      TORCH_CHECK(false, "Unsupported tensor dtype in Neg: ", t_type);
-  }
-  if (isT) {
-    out.transpose_(-1, -2);
-  }
-}
-
-Tensor Neg(const Tensor& self) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  Tensor output =
-      at::empty_like(self, self.options(), self.suggest_memory_format());
-  Scalar val = -1;
-  NegCall(__func__, output, self, val);
-  return output;
-}
-
-Tensor& Neg_(Tensor& self) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  Scalar val = -1;
-  NegCall(__func__, self, self, val, true);
-  return self;
-}
-
-Tensor& NegOut(const Tensor& self, Tensor& out) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  Scalar val = -1;
-  out.resize_as_(self);
-  NegCall(__func__, out, self, val);
-  return out;
-}
-
 Tensor LogicalNot(const Tensor& self) {
   return at::eq(self, 0).to(ScalarType::Bool);
 }
@@ -609,29 +550,6 @@ Tensor& LogicalNotOut(const Tensor& self, Tensor& out) {
   out.resize_as_(out_tmp);
   out.copy_(out_tmp);
   return out;
-}
-
-Tensor PowScalar(const Tensor& self, const Scalar& value) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  return UnaryImpl(__func__, self, [&](::musa::dnn::Unary& op) {
-    SetUnary(op, UNARY_MODE::POW, value.to<double>());
-  });
-}
-
-Tensor& PowScalar_(Tensor& self, const Scalar& value) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  Unary_("pow_.Scalar", self, [&](::musa::dnn::Unary& op) {
-    SetUnary(op, UNARY_MODE::POW, value.to<double>());
-  });
-  return self;
-}
-
-Tensor& PowScalarOut(const Tensor& self, const Scalar& value, Tensor& output) {
-  const c10::musa::MUSAGuard device_guard(self.device());
-  UnaryOut("pow.Tensor_Scalar_out", output, self, [&](::musa::dnn::Unary& op) {
-    SetUnary(op, UNARY_MODE::POW, value.to<double>());
-  });
-  return output;
 }
 
 Tensor LeakyRelu(const Tensor& input, const Scalar& neg_slope) {
@@ -740,6 +658,12 @@ at::Tensor IsNan(const at::Tensor& self) {
     return at::empty_like(self, self.options().dtype(at::ScalarType::Bool));
   }
 
+  if (self.is_complex()) {
+    return at::isnan(at::real(self)).__ior__(at::isnan(at::imag(self)));
+  }
+  if (c10::isIntegralType(self.scalar_type(), true)) {
+    return at::zeros_like(self, at::kBool, at::MemoryFormat::Preserve);
+  }
   if (!c10::isFloatingType(self.scalar_type())) {
     return self != self;
   }

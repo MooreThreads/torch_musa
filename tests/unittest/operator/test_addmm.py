@@ -381,3 +381,15 @@ def test_sspaddmm(input_data):
     # Current backend行为：调用 MUSA 版本会抛 NYI 错误
     with pytest.raises(RuntimeError, match="NYI: CUDA sspaddmm is not implemented"):
         torch.sspaddmm(**musa_input_data).to_dense()
+
+
+@pytest.mark.parametrize("beta", (0, 2))
+def test_double_addmm_out(beta):
+    bias = torch.full((5,), float("nan") if beta == 0 else 2.0, dtype=torch.float64)
+    left = torch.randn(3, 4, dtype=bias.dtype)
+    right = torch.randn(5, 4, dtype=bias.dtype).t()
+    out = torch.empty(0, device="musa", dtype=bias.dtype)
+    torch.addmm(bias.musa(), left.musa(), right.musa(), beta=beta, alpha=3, out=out)
+    torch.testing.assert_close(
+        out.cpu(), torch.addmm(bias, left, right, beta=beta, alpha=3)
+    )

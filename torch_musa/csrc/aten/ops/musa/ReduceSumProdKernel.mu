@@ -147,6 +147,18 @@ static void xor_sum_kernel_cuda(TensorIterator& iter) {
       });
 }
 
+static void sum_kernel_musa(TensorIterator& iter) {
+  AT_DISPATCH_ALL_TYPES_AND2(
+      kHalf, kBFloat16, iter.input_dtype(), "sum_musa", [&]() {
+        using acc_t = at::opmath_type<scalar_t>;
+        at::native_musa_reduce::gpu_reduce_kernel<scalar_t, scalar_t>(
+            iter, func_wrapper<scalar_t>([] GPU_LAMBDA(acc_t a, acc_t b) {
+              return a + b;
+            }));
+      });
+}
+
+REGISTER_DISPATCH(sum_stub, &sum_kernel_musa);
 REGISTER_DISPATCH(nansum_stub, &nansum_kernel_cuda);
 REGISTER_DISPATCH(xor_sum_stub, &xor_sum_kernel_cuda);
 

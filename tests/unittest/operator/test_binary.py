@@ -1724,3 +1724,49 @@ def test_lcm(input_data):
         comparators=testing.DefaultComparator(),
     )
     test.check_result()
+
+
+@pytest.mark.parametrize(
+    "dtype", (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+)
+def test_integer_pow(dtype):
+    base = torch.tensor([0, 1, 2, 3], dtype=dtype)
+    exponents = torch.tensor([1, 2, 3, 4], dtype=dtype)
+    torch.testing.assert_close((base.musa() ** exponents.musa()).cpu(), base**exponents)
+    torch.testing.assert_close((base.musa() ** 3).cpu(), base**3)
+    out = torch.empty(0, device="musa", dtype=dtype)
+    torch.pow(base.musa(), 3, out=out)
+    torch.testing.assert_close(out.cpu(), base**3)
+    torch.testing.assert_close(
+        base.musa().pow_(exponents.musa()).cpu(), base**exponents
+    )
+    with pytest.raises(RuntimeError, match="negative integer powers"):
+        torch.pow(base.musa(), -1)
+
+
+@pytest.mark.parametrize(
+    "dtype", (torch.bool, torch.uint8, torch.int8, torch.int16, torch.float64)
+)
+@pytest.mark.parametrize("op", (torch.maximum, torch.minimum))
+def test_minmax_small_integer_and_double(dtype, op):
+    lhs = torch.tensor([0, 1, 100, 10], dtype=dtype)
+    rhs = torch.tensor([1, 0, 50, 10], dtype=dtype)
+    torch.testing.assert_close(op(lhs.musa(), rhs.musa()).cpu(), op(lhs, rhs))
+
+
+def test_integer_pow_precision():
+    base = torch.tensor([16777217, 65537], dtype=torch.int64)
+    exponent = torch.tensor([1, 2], dtype=torch.int64)
+    torch.testing.assert_close(
+        torch.pow(base.musa(), exponent.musa()).cpu(), base**exponent, rtol=0, atol=0
+    )
+
+
+@pytest.mark.parametrize("op", (torch.maximum, torch.minimum, torch.pow))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.int32))
+def test_binary_broadcast_strided_out(op, dtype):
+    left = torch.tensor([[1.0], [2.0]], dtype=torch.float32)
+    right = torch.tensor([1, 2, 3], dtype=dtype)
+    out = torch.empty(3, 2, device="musa").t()
+    op(left.musa(), right.musa(), out=out)
+    torch.testing.assert_close(out.cpu(), op(left, right))

@@ -429,7 +429,6 @@ input_datas = [
 ]
 
 
-# torch.pow only support float32
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
 @pytest.mark.parametrize("input_data", input_datas)
 @pytest.mark.parametrize("dtype", float_dtypes)
@@ -1034,3 +1033,54 @@ def test_hardshrink_forward_backward(input_data, dtype, lambd):
 
 
 # ============================== Test hardshrink begin ============================== #
+
+
+def test_neg_uint8_wraparound():
+    values = torch.tensor([0, 1, 127, 128, 255], dtype=torch.uint8)
+    torch.testing.assert_close((-values.musa()).cpu(), -values)
+
+
+@pytest.mark.parametrize("dtype", (torch.complex64, torch.complex128))
+def test_complex_isnan(dtype):
+    nan = float("nan")
+    values = torch.tensor([complex(nan, 0), complex(1, nan), 2j], dtype=dtype)
+    torch.testing.assert_close(values.musa().isnan().cpu(), values.isnan())
+
+
+@pytest.mark.parametrize(
+    "dtype", (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+)
+def test_integer_relu_and_round(dtype):
+    values = torch.tensor(
+        [0, 1, 127, 255] if dtype == torch.uint8 else [-3, 0, 1, 2], dtype=dtype
+    )
+    torch.testing.assert_close(torch.relu(values.musa()).cpu(), torch.relu(values))
+    torch.testing.assert_close(values.musa().relu_().cpu(), torch.relu(values))
+    torch.testing.assert_close(values.musa().round_().cpu(), values)
+
+
+def test_double_round():
+    values = torch.tensor([0.5, 1.5, 2.5, -1.5, 1000000.25], dtype=torch.float64)
+    out = torch.empty(0, dtype=values.dtype, device="musa")
+    torch.round(values.musa(), out=out)
+    torch.testing.assert_close(out.cpu(), values.round())
+
+
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16, torch.float32))
+def test_round_halfway_values(dtype):
+    values = torch.tensor([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5], dtype=dtype)
+    torch.testing.assert_close(values.musa().round().cpu(), values.round())
+
+
+@pytest.mark.skipif(torch.musa.device_count() < 2, reason="requires two MUSA devices")
+@pytest.mark.parametrize("op", (torch.round, torch.neg))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+def test_unary_device_guard(op, dtype):
+    values = torch.tensor([-2.5, 0.0, 1.5], dtype=dtype)
+    with torch.musa.device(0):
+        source = values.to("musa:1")
+        out = torch.empty_like(source)
+        result = op(source, out=out)
+        assert torch.musa.current_device() == 0
+        assert result.device == source.device
+        torch.testing.assert_close(result.cpu(), op(values))

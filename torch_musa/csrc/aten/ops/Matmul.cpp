@@ -8,8 +8,11 @@
 #else
 #include <ATen/ops/_addmm_activation_native.h>
 #include <ATen/ops/_efficientzerotensor.h>
+#include <ATen/ops/addmm_native.h>
+#include <ATen/ops/addmv_native.h>
 #include <ATen/ops/bmm_native.h>
 #include <ATen/ops/dot_native.h>
+#include <ATen/ops/mm_native.h>
 #include <ATen/ops/vdot_native.h>
 #include <ATen/ops/view_as_complex.h>
 #include <ATen/ops/zeros.h>
@@ -85,9 +88,9 @@ void DotCheck(const Tensor& self, const Tensor& other) {
 void MmCheck(const Tensor& self, const Tensor& other) {
   TORCH_CHECK(
       self.scalar_type() == other.scalar_type(),
-      "mat1 and mat2 must have the same dtype, got ",
+      "expected mat1 and mat2 to have the same dtype, but got: ",
       self.scalar_type(),
-      " and ",
+      " != ",
       other.scalar_type());
 
   const auto self_dim = self.dim();
@@ -156,11 +159,11 @@ void AddMmCheck(const Tensor& self, const Tensor& mat1, const Tensor& mat2) {
   TORCH_CHECK(
       self.scalar_type() == mat1.scalar_type() &&
           self.scalar_type() == mat2.scalar_type(),
-      "self, mat1 and mat2 must have the same dtype, got ",
+      "expected self, mat1 and mat2 to have the same dtype, but got: ",
       self.scalar_type(),
-      ", ",
+      " != ",
       mat1.scalar_type(),
-      ", ",
+      " != ",
       mat2.scalar_type());
 }
 
@@ -304,6 +307,14 @@ void BlasBGEMM(
       });
 }
 
+Tensor PrepareBlasMatrix(const Tensor& input) {
+  const bool row_major =
+      input.stride(-1) == 1 && input.stride(-2) >= input.size(-1);
+  const bool col_major =
+      input.stride(-2) == 1 && input.stride(-1) == input.size(-2);
+  return row_major || col_major ? input : input.contiguous();
+}
+
 void BmmDispatch(
     const Tensor& batch1,
     const Tensor& batch2,
@@ -318,7 +329,20 @@ void BmmDispatch(
 
   const auto out_dtype = result.scalar_type();
   auto& out = const_cast<Tensor&>(result);
-  if (out_dtype == ScalarType::ComplexFloat ||
+  TORCH_CHECK_NOT_IMPLEMENTED(
+      !c10::isIntegralType(out_dtype, true),
+      "\"bmm\" not implemented for '",
+      at::toString(out_dtype),
+      "'");
+  if (out_dtype == ScalarType::Double) {
+    auto output =
+        out.is_contiguous() ? out : at::empty(out.sizes(), out.options());
+    BlasBGEMM(PrepareBlasMatrix(batch1), PrepareBlasMatrix(batch2), output);
+    if (!out.is_contiguous()) {
+      out.copy_(output);
+    }
+  } else if (
+      out_dtype == ScalarType::ComplexFloat ||
       out_dtype == ScalarType::ComplexDouble) {
     BlasBGEMM(batch1, batch2, out);
   } else {
@@ -430,13 +454,29 @@ void MmCall(
     const at::Scalar& alpha,
     const at::Scalar beta) {
   if C10_UNLIKELY (l.numel() == 0 || r.numel() == 0) {
-    if (!bias.has_value()) {
+    if (!bias.has_value() || beta.equal(0)) {
       out.zero_();
     } else if (bias.value().is_same(out)) {
       out.mul_(beta);
     } else {
       out.zero_();
       out.add_(bias.value(), beta);
+    }
+    return;
+  }
+
+  if (out.scalar_type() == ScalarType::Double) {
+    auto lhs = PrepareBlasMatrix(l);
+    auto rhs = PrepareBlasMatrix(r.dim() == 1 ? r.unsqueeze(1) : r);
+    auto output =
+        out.is_contiguous() ? out : at::empty(out.sizes(), out.options());
+    if (beta.toDouble() != 0.0 && bias.has_value()) {
+      output.copy_(*bias);
+    }
+    auto matrix_out = output.dim() == 1 ? output.unsqueeze(1) : output;
+    BlasGEMM(lhs, rhs, bias, matrix_out, alpha, beta);
+    if (!out.is_contiguous()) {
+      out.copy_(output);
     }
     return;
   }
@@ -495,7 +535,7 @@ void MmCall(
     SetMatMul(mm, mode, trans_l, trans_r, alpha.to<double>(), 0.0, 1.0);
     CHECK_MUDNN_STATUS(mm.Run(h, rst, lmt, rmt, InternalMemAlloc), "Run");
     if (bias.has_value()) {
-      out.add_(bias.value(), beta);
+      out_contig.add_(bias.value(), beta);
     }
   }
 
@@ -520,107 +560,42 @@ at::Tensor& AddMmOut(
   return out;
 }
 
-at::Tensor& AddMm_(
-    at::Tensor& self,
-    const at::Tensor& mat1,
-    const at::Tensor& mat2,
-    const at::Scalar& beta,
-    const at::Scalar& alpha) {
-  AddMmOut(self, mat1, mat2, beta, alpha, self);
-  return self;
+TORCH_IMPL_FUNC(addmm_out_musa)
+(const Tensor& self,
+ const Tensor& mat1,
+ const Tensor& mat2,
+ const Scalar& beta,
+ const Scalar& alpha,
+ const Tensor& result) {
+  auto out = result;
+  AddMmOut(self, mat1, mat2, beta, alpha, out);
 }
 
-at::Tensor AddMm(
-    const at::Tensor& self,
-    const at::Tensor& mat1,
-    const at::Tensor& mat2,
-    const at::Scalar& beta,
-    const at::Scalar& alpha) {
-  Tensor result = at::empty(
-      {mat1.size(0), mat2.size(1)},
-      self.options().memory_format(at::MemoryFormat::Contiguous));
-  AddMmOut(self, mat1, mat2, beta, alpha, result);
-  return result;
-}
-
-at::Tensor& AddMvOut(
-    const at::Tensor& self,
-    const at::Tensor& mat,
-    const at::Tensor& vec,
-    const at::Scalar& beta,
-    const at::Scalar& alpha,
-    at::Tensor& out) {
-  TORCH_CHECK(
-      self.dim() != 1 || self.size(0) == 1 || self.size(0) == mat.size(0),
-      "addmv bias with dim=1 should have size of [1] of mat_size[0]");
-  AddMmCheck(self, mat, vec);
-  if (self.dim() == 0 && self.numel() == 1) {
-    MmCall(mat, vec, self.view({-1}), out, alpha, beta);
+TORCH_IMPL_FUNC(AddMvOut)
+(const Tensor& self,
+ const Tensor& mat,
+ const Tensor& vec,
+ const Scalar& beta,
+ const Scalar& alpha,
+ const Tensor& result) {
+  auto out = result;
+  if (beta.equal(0)) {
+    MmCall(mat, vec, c10::nullopt, out, alpha, beta);
   } else {
-    MmCall(mat, vec, self, out, alpha, beta);
+    MmCall(mat, vec, self.dim() == 0 ? self.view({1}) : self, out, alpha, beta);
   }
-  return out;
 }
 
-at::Tensor& AddMv_(
-    at::Tensor& self,
-    const at::Tensor& mat,
-    const at::Tensor& vec,
-    const at::Scalar& beta,
-    const at::Scalar& alpha) {
-  AddMvOut(self, mat, vec, beta, alpha, self);
-  return self;
-}
-
-at::Tensor AddMv(
-    const at::Tensor& self,
-    const at::Tensor& mat,
-    const at::Tensor& vec,
-    const at::Scalar& beta,
-    const at::Scalar& alpha) {
-  at::Tensor result = at::empty({mat.size(0)}, mat.options());
-  AddMvOut(self, mat, vec, beta, alpha, result);
-  return result;
-}
-
-Tensor& MmOut(const Tensor& self, const Tensor& mat2, Tensor& out) {
-  const auto device_guard = c10::musa::MUSAGuard(self.device());
+TORCH_IMPL_FUNC(MmOut)
+(const Tensor& self, const Tensor& mat2, const Tensor& result) {
   MmCheck(self, mat2);
-  if (out.scalar_type() == ScalarType::Double ||
-      out.scalar_type() == ScalarType::ComplexFloat ||
+  auto out = result;
+  if (out.scalar_type() == ScalarType::ComplexFloat ||
       out.scalar_type() == ScalarType::ComplexDouble) {
     BlasGEMM(self, mat2, c10::nullopt, out);
   } else {
     MmCall(self, mat2, c10::nullopt, out);
   }
-  return out;
-}
-
-Tensor Mm(const Tensor& self, const Tensor& mat2) {
-  Tensor result = at::empty(
-      {self.size(0), mat2.size(1)},
-      self.options().memory_format(at::MemoryFormat::Contiguous));
-  MmOut(self, mat2, result);
-  return result;
-}
-
-Tensor& MvOut(const Tensor& self, const Tensor& vec, Tensor& out) {
-  const auto device_guard = c10::musa::MUSAGuard(self.device());
-  MmCheck(self, vec);
-  TORCH_CHECK(
-      self.dim() == 2 && vec.dim() == 1 && self.size(1) == vec.size(0),
-      "self and vec must be a matrix and a vector, and self_shape[1] must equal to "
-      "mat2_shape[0]");
-  MmCall(self, vec, c10::nullopt, out);
-  return out;
-}
-
-Tensor Mv(const Tensor& self, const Tensor& vec) {
-  Tensor result = at::empty(
-      {self.size(0)},
-      self.options().memory_format(at::MemoryFormat::Contiguous));
-  MvOut(self, vec, result);
-  return result;
 }
 
 TORCH_IMPL_FUNC(BmmOut)

@@ -252,3 +252,25 @@ def test_mm_out_dtype_fp32(shape):
     assert fp32_result.dtype == torch.float32
     torch.testing.assert_close(bf16_result, fp32_result, rtol=1e-3, atol=1e-3)
     torch.testing.assert_close(fp16_result, fp32_result, rtol=1e-3, atol=1e-3)
+
+
+def test_double_linear_with_bias():
+    values = torch.randn(2, 8, dtype=torch.float64)
+    weight = torch.randn(16, 8, dtype=torch.float64)
+    bias = torch.randn(16, dtype=torch.float64)
+    torch.testing.assert_close(
+        torch.nn.functional.linear(values.musa(), weight.musa(), bias.musa()).cpu(),
+        torch.nn.functional.linear(values, weight, bias),
+    )
+
+
+def test_double_mm_strided_and_mv():
+    left = torch.arange(24, dtype=torch.float64).reshape(3, 8)
+    right = torch.arange(20, dtype=torch.float64).reshape(4, 5)
+    musa_left = left.musa()[:, ::2]
+    out = torch.empty(5, 3, device="musa", dtype=left.dtype).t()
+    torch.mm(musa_left, right.musa(), out=out)
+    torch.testing.assert_close(out.cpu(), left[:, ::2] @ right)
+    torch.testing.assert_close(
+        torch.mv(musa_left, right.musa()[:, 0]).cpu(), left[:, ::2] @ right[:, 0]
+    )

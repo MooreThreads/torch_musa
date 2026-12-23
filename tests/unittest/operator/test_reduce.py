@@ -1071,3 +1071,76 @@ def test_all_integer(input_data, dtype):
         func=torch.all, input_args=input_data, comparators=testing.BooleanComparator()
     )
     test.check_result()
+
+
+@pytest.mark.parametrize(
+    "op,value",
+    (
+        (torch.argmin, float("inf")),
+        (torch.argmax, -float("inf")),
+        (torch.argmin, float("nan")),
+        (torch.argmax, float("nan")),
+    ),
+)
+@pytest.mark.parametrize("dim", (None, 0, 1, -1))
+@pytest.mark.parametrize("keepdim", (False, True))
+def test_arg_reduction_extreme_ties(op, value, dim, keepdim):
+    data = torch.full((3, 4), value)
+    torch.testing.assert_close(
+        op(data.musa(), dim=dim, keepdim=keepdim).cpu(),
+        op(data, dim=dim, keepdim=keepdim),
+    )
+
+
+@pytest.mark.parametrize("op", (torch.min, torch.max, torch.argmin, torch.argmax))
+def test_reduction_empty_dimension_error(op):
+    values = torch.empty((2, 0), device="musa")
+    with pytest.raises(IndexError, match="reduction dim 1"):
+        op(values, dim=1, keepdim=True)
+
+
+@pytest.mark.parametrize("op", (torch.argmin, torch.argmax))
+@pytest.mark.parametrize("dim", (0, 1))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
+def test_arg_reduction_large_nan(op, dim, dtype):
+    values = torch.randn(1028, 1028, dtype=dtype)
+    values[:, [40, 100]] = float("nan")
+    torch.testing.assert_close(op(values.musa(), dim).cpu(), op(values, dim))
+
+
+@pytest.mark.parametrize("op", (torch.cumsum, torch.cumprod))
+@pytest.mark.parametrize("dtype", (None, torch.float32))
+def test_double_cumulative(op, dtype):
+    data = torch.tensor(
+        [[1.0, 2.0, 0.0, -3.0], [1.0, 0.5, 2.0, 4.0]], dtype=torch.float64
+    )
+    for values in (data, data.t()):
+        expected = op(values, dim=1, dtype=dtype)
+        actual = op(values.musa(), dim=1, dtype=dtype)
+        torch.testing.assert_close(actual.cpu(), expected)
+
+
+@pytest.mark.parametrize(
+    "input_dtype,output_dtype",
+    [
+        (torch.float64, torch.float64),
+        (torch.float32, torch.float64),
+        (torch.float64, torch.float32),
+    ],
+)
+def test_double_sum(input_dtype, output_dtype):
+    values = torch.arange(24, dtype=input_dtype).reshape(2, 3, 4).transpose(1, 2)
+    expected = values.sum(dim=(0, 2), dtype=output_dtype)
+    actual = values.musa().sum(dim=(0, 2), dtype=output_dtype)
+    torch.testing.assert_close(actual.cpu(), expected)
+
+
+@pytest.mark.parametrize("op", (torch.min, torch.max))
+def test_minmax_dim_out_resize(op):
+    values = torch.tensor([[1.0, -2.0, 3.0], [4.0, 5.0, -6.0]])
+    out = torch.empty(0, device="musa")
+    indices = torch.empty(0, device="musa", dtype=torch.long)
+    op(values.musa(), dim=-1, keepdim=True, out=(out, indices))
+    torch.testing.assert_close(
+        (out.cpu(), indices.cpu()), op(values, dim=-1, keepdim=True)
+    )
