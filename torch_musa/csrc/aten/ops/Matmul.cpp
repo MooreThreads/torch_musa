@@ -256,30 +256,23 @@ void BlasBGEMM(
   int64_t n = out.size(2);
   int64_t k = l.size(2);
 
-  bool lT = (l.stride(1) == 1 && l.stride(2) == l.size(1));
-  bool rT = (r.stride(1) == 1 && r.stride(2) == r.size(1));
-
-  // Set BLAS transpose flags
-  // 'n' = no transpose, 't' = transpose, 'c' = conjugate transpose
-  // Handles lazy conjugates or non-contiguous tensors
-  char transl = lT ? (l.is_conj() ? 'c' : 't') : 'n';
-  char transr = rT ? (r.is_conj() ? 'c' : 't') : 'n';
-
-  // For contiguous tensors with lazy conjugate, resolve to actual conjugate
-  Tensor cl = l;
-  Tensor cr = r;
-  if (l.is_conj() && l.is_contiguous()) {
-    cl = l.resolve_conj();
-  }
-  if (r.is_conj() && r.is_contiguous()) {
-    cr = r.resolve_conj();
-  }
-
-  auto ldl = lT ? l.stride(2) : l.stride(1);
-  auto ldr = rT ? r.stride(2) : r.stride(1);
-
-  int64_t stridel = l.stride(0);
-  int64_t strider = r.stride(0);
+  // A size-one transpose may also be contiguous. Apply conjugation
+  // exactly once and derive all strides from the actual BLAS operand.
+  auto prepare = [](const Tensor& t) -> std::tuple<Tensor, char, int64_t> {
+    if (t.stride(1) == 1 && t.stride(2) >= t.size(1)) {
+      return {t, t.is_conj() ? 'c' : 't', t.stride(2)};
+    }
+    auto a = t.resolve_conj();
+    if (a.stride(2) != 1 || a.stride(1) < a.size(2)) {
+      a = a.contiguous();
+    }
+    const auto ld = std::max(a.stride(1), a.size(2));
+    return {std::move(a), 'n', ld};
+  };
+  auto [cl, transl, ldl] = prepare(l);
+  auto [cr, transr, ldr] = prepare(r);
+  int64_t stridel = cl.stride(0);
+  int64_t strider = cr.stride(0);
   int64_t stridec = out.stride(0);
 
   AT_DISPATCH_FLOATING_AND_COMPLEX_TYPES(

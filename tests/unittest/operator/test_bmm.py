@@ -150,7 +150,7 @@ def test_bmm_complex_mh(input_data):
     out_musa = torch.bmm(input_musa, mat2_musa)
     out_cpu = torch.bmm(input_cpu, mat2_cpu)
 
-    torch.allclose(out_musa.cpu(), out_cpu)
+    torch.testing.assert_close(out_musa.cpu(), out_cpu, rtol=1e-4, atol=1e-4)
 
 
 @pytest.mark.parametrize(
