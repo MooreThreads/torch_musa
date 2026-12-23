@@ -280,7 +280,6 @@ def test_linalg_det(input_data, dtype):
 
 
 @testing.test_on_nonzero_card_if_multiple_musa_device(1)
-@pytest.mark.skipif(not torch._C.has_lapack, reason="torch doesn't build with lapack")
 @pytest.mark.parametrize(
     "input_data",
     [
@@ -293,14 +292,36 @@ def test_linalg_det(input_data, dtype):
     ],
 )
 def test_qr(input_data):
-    test = testing.OpTest(
-        func=torch.linalg.qr,
-        input_args=input_data,
-        comparators=testing.DefaultComparator(abs_diff=1e-5),
-    )
-    test.check_result()
-    test.check_out_ops()
-    test.check_grad_fn()
+    matrix = input_data["A"]
+    mode = input_data["mode"]
+    matrix_musa = matrix.musa().requires_grad_()
+    q, r = torch.linalg.qr(matrix_musa, mode=mode)
+    m, n = matrix.shape
+    k = min(m, n)
+    assert q.shape == (m, k) and r.shape == (k, n)
+    assert q.dtype == r.dtype == matrix.dtype
+    assert q.device == r.device == matrix_musa.device
+    assert q.grad_fn is not None and r.grad_fn is not None
+
+    # Ill-conditioned inputs can amplify rounding differences in individual
+    # columns of Q. Check reconstruction and orthogonality in the input dtype.
+    tol = 1e-12 if matrix.dtype in (torch.float64, COMPLEX128) else 1e-5
+    q_cpu = q.detach().cpu()
+    r_cpu = r.detach().cpu()
+    residual = torch.linalg.norm(matrix - q_cpu @ r_cpu)
+    assert residual <= tol * torch.linalg.norm(matrix)
+    identity = torch.eye(k, dtype=matrix.dtype)
+    assert torch.linalg.norm(q_cpu.mH @ q_cpu - identity) <= tol
+    assert torch.equal(r_cpu, r_cpu.triu())
+    if r_cpu.is_complex():
+        assert torch.all(r_cpu.diagonal().imag == 0)
+
+    # OpTest's generic out check only handles single-tensor outputs.
+    out = (torch.empty_like(q), torch.empty_like(r))
+    result = torch.linalg.qr(matrix_musa.detach(), mode=mode, out=out)
+    for actual, buffer, expected in zip(result, out, (q, r)):
+        assert actual is buffer
+        torch.testing.assert_close(actual, expected.detach())
 
 
 @pytest.mark.parametrize(
