@@ -254,7 +254,7 @@ int64_t GetSliceSize(
 
 #define CALCULATE_OFFSET_THREAD_SCAN(x_idx, y_idx, z_idx)                     \
   IndexType idxs[3] = {x_idx, y_idx, z_idx};                                  \
-  IndexType dstIndex = indices.data[srcIndex];                                \
+  IndexType dstIndex = indices.data[srcIndex * indices.strides[0]];           \
   IndexType dstOffset = dstIndex * dst.strides[sliceDim];                     \
   IndexType srcOffset = srcIndex * src.strides[sliceDim];                     \
   if constexpr (IsLEThanThreeDims) {                                          \
@@ -377,7 +377,7 @@ __global__ void IndexFuncsThreadScanIndicesKernel(
     const func_t& op,
     T alpha) {
   for (IndexType srcIndex = 0; srcIndex < indices.sizes[0]; ++srcIndex) {
-    IndexType dstIndex = indices.data[srcIndex];
+    IndexType dstIndex = indices.data[srcIndex * indices.strides[0]];
     for (IndexType linearIndex = blockIdx.x * blockDim.x + threadIdx.x;
          linearIndex < innerSize;
          linearIndex += gridDim.x * blockDim.x) {
@@ -399,7 +399,7 @@ __global__ void IndexFuncsThreadScanIndicesKernel(
 
 #define CALCULATE_OFFSET_BLOCK_SCAN(x_idx, y_idx)                             \
   IndexType idxs[2] = {x_idx, y_idx};                                         \
-  IndexType dstIndex = indices.data[srcIndex];                                \
+  IndexType dstIndex = indices.data[srcIndex * indices.strides[0]];           \
   IndexType srcOffset = srcIndex * src.strides[sliceDim];                     \
   IndexType dstOffset = dstIndex * dst.strides[sliceDim];                     \
   if constexpr (IsLEThanTwoDims) {                                            \
@@ -527,7 +527,7 @@ IndexFuncsBlockScanIndicesKernel(
        elementInSlice += blockDim.x * gridDim.x) {
     IndexType srcIndex = threadIdx.y;
     for (; srcIndex < indices.sizes[0]; srcIndex += blockDim.y) {
-      IndexType dstIndex = indices.data[srcIndex];
+      IndexType dstIndex = indices.data[srcIndex * indices.strides[0]];
       IndexType dstOffset =
           musa::detail::IndexToOffset<T, IndexType, DstDim>::get(
               elementInSlice, dst);
