@@ -1732,6 +1732,16 @@ class DeviceCachingAllocator {
 
   CaptureInfo stream_get_capture_info(musaStream_t stream) {
     CaptureInfo info{};
+#if defined(MUSART_VERSION) && MUSART_VERSION >= 60000
+    C10_MUSA_CHECK(musaStreamGetCaptureInfo(
+        stream,
+        &info.status,
+        &info.capture_id,
+        &info.graph,
+        &info.terminals,
+        nullptr,
+        &info.num_terminals));
+#else
     C10_MUSA_CHECK(musaStreamGetCaptureInfo(
         stream,
         &info.status,
@@ -1739,6 +1749,7 @@ class DeviceCachingAllocator {
         &info.graph,
         &info.terminals,
         &info.num_terminals));
+#endif
     TORCH_INTERNAL_ASSERT(
         info.status != musaStreamCaptureStatusInvalidated,
         "Invalid stream capture status");
@@ -1806,11 +1817,21 @@ class DeviceCachingAllocator {
     auto get_parents =
         [&](musaGraphNode_t node) -> std::vector<musaGraphNode_t> {
       size_t count = 0;
+#if defined(MUSART_VERSION) && MUSART_VERSION >= 60000
+      C10_MUSA_CHECK(
+          musaGraphNodeGetDependencies(node, nullptr, nullptr, &count));
+#else
       C10_MUSA_CHECK(musaGraphNodeGetDependencies(node, nullptr, &count));
+#endif
 
       std::vector<musaGraphNode_t> out(count);
       if (count) {
+#if defined(MUSART_VERSION) && MUSART_VERSION >= 60000
+        C10_MUSA_CHECK(
+            musaGraphNodeGetDependencies(node, out.data(), nullptr, &count));
+#else
         C10_MUSA_CHECK(musaGraphNodeGetDependencies(node, out.data(), &count));
+#endif
         out.resize(count);
       }
       return out;

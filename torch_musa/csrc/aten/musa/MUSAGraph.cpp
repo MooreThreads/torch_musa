@@ -62,6 +62,19 @@ void MUSAGraph::register_generator_state(const at::Generator& generator) {
   musa_gen->register_graph(this);
 }
 
+// SDK 6.0 exposes capture info through the v3 runtime alias.
+static musaError_t get_capture_status_and_id(
+    musaStream_t stream,
+    musaStreamCaptureStatus* status,
+    CaptureId_t* id) {
+#if defined(MUSART_VERSION) && MUSART_VERSION >= 60000
+  return musaStreamGetCaptureInfo(stream, status, id);
+#else
+  return musaStreamGetCaptureInfo_v2(
+      stream, status, id, nullptr, nullptr, nullptr);
+#endif
+}
+
 void MUSAGraph::capture_begin(
     MempoolId_t pool /*=0*/,
     musaStreamCaptureMode capture_mode) {
@@ -112,15 +125,15 @@ void MUSAGraph::capture_begin(
   // triggering an invalid musaEventRecord in the caching allocator due to the
   // capture status being updated _after_ a capture had already started.
   c10::musa::MUSACachingAllocator::beginAllocateToPool(
-      // TODO(MUSA runtime): Confirm musaStreamGetCaptureInfo_v2's capture id
+      // TODO(MUSA runtime): Confirm musaStreamGetCaptureInfo's capture id
       // is stable and comparable with the id recorded after begin capture.
       capture_dev_,
       mempool_id_,
       [this](musaStream_t stream) {
         musaStreamCaptureStatus status{};
         CaptureId_t stream_capture_id = 0;
-        AT_MUSA_CHECK(musaStreamGetCaptureInfo_v2(
-            stream, &status, &stream_capture_id, nullptr, nullptr, nullptr));
+        AT_MUSA_CHECK(
+            get_capture_status_and_id(stream, &status, &stream_capture_id));
         return status ==
             musaStreamCaptureStatus::musaStreamCaptureStatusActive &&
             stream_capture_id == capture_id_;
@@ -131,8 +144,7 @@ void MUSAGraph::capture_begin(
   AT_MUSA_CHECK(musaStreamBeginCapture(capture_stream_, capture_mode));
 
   musaStreamCaptureStatus status{};
-  AT_MUSA_CHECK(musaStreamGetCaptureInfo_v2(
-      stream, &status, &capture_id_, nullptr, nullptr, nullptr));
+  AT_MUSA_CHECK(get_capture_status_and_id(stream, &status, &capture_id_));
   TORCH_INTERNAL_ASSERT(
       status == musaStreamCaptureStatus::musaStreamCaptureStatusActive);
 }
