@@ -1,6 +1,21 @@
 #include <ATen/Config.h>
-#include <ATen/NativeFunctions.h>
 #include <ATen/native/Pool.h>
+
+#ifndef AT_PER_OPERATOR_HEADERS
+#include <ATen/Functions.h>
+#include <ATen/NativeFunctions.h>
+#else
+#include <ATen/ops/_adaptive_avg_pool2d_backward_native.h>
+#include <ATen/ops/_adaptive_avg_pool2d_native.h>
+#include <ATen/ops/adaptive_avg_pool2d_native.h>
+#include <ATen/ops/adaptive_max_pool2d_backward_native.h>
+#include <ATen/ops/adaptive_max_pool2d_native.h>
+#include <ATen/ops/avg_pool2d_backward_native.h>
+#include <ATen/ops/empty.h>
+#include <ATen/ops/empty_like.h>
+#include <ATen/ops/max_pool3d_with_indices_backward_native.h>
+#include <ATen/ops/max_pool3d_with_indices_native.h>
+#endif
 
 #include "torch_musa/csrc/aten/mudnn/Pooling.h"
 #include "torch_musa/csrc/aten/musa/MUSAContext.h"
@@ -166,6 +181,9 @@ void AdaptiveAvgPool2dInternal(
 }
 
 Tensor AdaptiveAvgPool2d(const Tensor& input, IntArrayRef output_size) {
+  if (input.scalar_type() == ScalarType::Double) {
+    return at::native::adaptive_avg_pool2d_cuda(input, output_size);
+  }
   PoolParams params;
   params.mode = PoolingMode::ADAPTIVE_AVGPOOL;
   Tensor output;
@@ -177,15 +195,18 @@ Tensor& AdaptiveAvgPool2dOut(
     const Tensor& input,
     IntArrayRef output_size,
     Tensor& output) {
-  PoolParams params;
-  params.mode = PoolingMode::ADAPTIVE_AVGPOOL;
-  AdaptiveAvgPool2dCheck(input, output_size);
   TORCH_CHECK(
       input.dtype() == output.dtype(),
       "expected dtype ",
       input.dtype(),
       " for `output` but got dtype ",
       output.dtype());
+  if (input.scalar_type() == ScalarType::Double) {
+    return at::native::adaptive_avg_pool2d_out_cuda(input, output_size, output);
+  }
+  PoolParams params;
+  params.mode = PoolingMode::ADAPTIVE_AVGPOOL;
+  AdaptiveAvgPool2dCheck(input, output_size);
   CheckContiguous(output);
   PoolCall(input, params, output, nullptr);
   return output;
@@ -564,6 +585,15 @@ TORCH_IMPL_FUNC(avg_pool2d_backward_out_musa)
 }
 
 Tensor AdaptiveAvgPool2dBwd(const Tensor& grad_output, const Tensor& input) {
+  TORCH_CHECK(
+      input.dtype() == grad_output.dtype(),
+      "expected dtype ",
+      input.dtype(),
+      " for `grad_output` but got dtype ",
+      grad_output.dtype());
+  if (input.scalar_type() == ScalarType::Double) {
+    return at::native::adaptive_avg_pool2d_backward_cuda(grad_output, input);
+  }
   if (at::musa::maybeDNNOpSupportBFloat16()) {
     TORCH_MUSA_CHECK_FLOATING_TYPES(
         input.scalar_type(), "AdaptiveAvgPool2dBwd");
@@ -578,16 +608,6 @@ Tensor AdaptiveAvgPool2dBwd(const Tensor& grad_output, const Tensor& input) {
   params.mode = PoolingMode::ADAPTIVE_AVGPOOL;
 
   Tensor grad_input = at::empty_like(input);
-
-  TORCH_CHECK(
-      grad_output.device().type() == kMUSA,
-      "Device of grad_output tensor of AvgPool2dBackward must be MUSA, ",
-      "but now is ",
-      grad_output.device());
-  TORCH_CHECK(
-      input.device().type() == kMUSA,
-      "Device of input tensor of AvgPool2dBackward must be MUSA, but now is ",
-      input.device());
   PoolCallBwd(grad_output, params, grad_input, nullptr);
   return grad_input;
 }

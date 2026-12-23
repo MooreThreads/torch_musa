@@ -224,3 +224,42 @@ def test_bmm_out_dtype_fp32(shape):
         rtol=1e-3,
         atol=1e-3,
     )
+
+
+@pytest.mark.parametrize(
+    "layout",
+    ("contiguous", "transpose", "slice", "column_padded", "row_padded", "expanded"),
+)
+def test_double_bmm(layout):
+    def inputs(device):
+        def values(shape):
+            return torch.arange(
+                torch.Size(shape).numel(), dtype=torch.float64, device=device
+            ).reshape(shape)
+
+        if layout == "transpose":
+            return values((2, 5, 3)).transpose(1, 2), values((2, 4, 5)).transpose(1, 2)
+        if layout == "slice":
+            return values((2, 3, 10))[..., ::2], values((2, 5, 8))[..., ::2]
+        if layout == "column_padded":
+            return (
+                values((2, 10, 3)).transpose(1, 2)[..., ::2],
+                values((2, 8, 5)).transpose(1, 2)[..., ::2],
+            )
+        if layout == "row_padded":
+            return values((2, 3, 10))[..., :5], values((2, 5, 8))[..., :4]
+        if layout == "expanded":
+            return values((1, 3, 5)).expand(2, -1, -1), values((1, 5, 4)).expand(
+                2, -1, -1
+            )
+        return values((2, 3, 5)), values((2, 5, 4))
+
+    lhs, rhs = inputs("cpu")
+    mlhs, mrhs = inputs("musa")
+    assert mlhs.stride() == lhs.stride()
+    assert mrhs.stride() == rhs.stride()
+    expected = torch.bmm(lhs, rhs)
+    torch.testing.assert_close(torch.bmm(mlhs, mrhs).cpu(), expected)
+    out = torch.empty((2, 4, 3), dtype=torch.float64, device="musa").transpose(1, 2)
+    torch.bmm(mlhs, mrhs, out=out)
+    torch.testing.assert_close(out.cpu(), expected)

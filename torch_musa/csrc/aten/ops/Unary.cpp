@@ -5,10 +5,13 @@
 #include <ATen/Functions.h>
 #include <ATen/NativeFunctions.h>
 #else
+#include <ATen/ops/neg_native.h>
 #include <ATen/ops/reciprocal_native.h>
+#include <ATen/ops/round_native.h>
 #endif
 
 #include "torch_musa/csrc/aten/ops/ElemwiseHelpers.h"
+#include "torch_musa/csrc/aten/utils/MudnnUtils.h"
 
 namespace at::musa {
 
@@ -162,5 +165,49 @@ GEN_FUNCTION(Acos, UnaryAcos)
 GEN_FUNCTION(Atan, UnaryAtan)
 
 #undef GEN_FUNCTION
+
+static bool SupportsMudnnFloat(ScalarType type) {
+  return type == kFloat || type == kHalf || type == kBFloat16;
+}
+
+static void RunUnary(const Tensor& self, const Tensor& result, Unary& op) {
+  if (self.numel() == 0) {
+    return;
+  }
+  auto input = CreateMUTensorNoPermute(self);
+  auto output = CreateMUTensorNoPermute(result);
+  CHECK_MUDNN_STATUS(op.Run(GetMudnnHandle(), output, input), "Run unary");
+}
+
+TORCH_IMPL_FUNC(RoundOut)(const Tensor& self, const Tensor& result) {
+  const auto type = self.scalar_type();
+  if (c10::isIntegralType(type, false)) {
+    result.copy_(self);
+  } else if (SupportsMudnnFloat(type) && self.dim() <= MudnnMaxTensorDim()) {
+    Unary op;
+    SetUnary(op, UNARY_MODE::ROUND);
+    RunUnary(self, result, op);
+  } else {
+    native::round_stub(device_type(), *this);
+  }
+}
+
+TORCH_IMPL_FUNC(NegOut)(const Tensor& self, const Tensor& result) {
+  const auto type = self.scalar_type();
+  const bool signed_integer =
+      c10::isIntegralType(type, false) && c10::isSignedType(type);
+  if ((!SupportsMudnnFloat(type) && !signed_integer) ||
+      self.dim() > MudnnMaxTensorDim()) {
+    native::neg_stub(device_type(), *this);
+    return;
+  }
+  Unary op;
+  if (self.is_floating_point()) {
+    SetUnary(op, UNARY_MODE::MUL, -1.0);
+  } else {
+    SetUnary(op, UNARY_MODE::MUL, int64_t{-1});
+  }
+  RunUnary(self, result, op);
+}
 
 } // namespace at::musa

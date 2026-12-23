@@ -2,6 +2,7 @@
 #include <ATen/ExpandUtils.h>
 #include <ATen/native/Activation.h>
 #include <ATen/native/BinaryOps.h>
+#include <ATen/native/Pow.h>
 #ifndef AT_PER_OPERATOR_HEADERS
 #include <ATen/Functions.h>
 #include <ATen/NativeFunctions.h>
@@ -51,6 +52,7 @@
 #include <ATen/ops/mul_native.h>
 #include <ATen/ops/mul_ops.h>
 #include <ATen/ops/multiply_native.h>
+#include <ATen/ops/pow_native.h>
 #include <ATen/ops/remainder.h>
 #include <ATen/ops/remainder_native.h>
 #include <ATen/ops/result_type.h>
@@ -91,6 +93,71 @@ inline bool SupportType(at::ScalarType type) {
   return type == ScalarType::Float || type == ScalarType::Half ||
       type == ScalarType::Int || type == ScalarType::Long ||
       type == ScalarType::BFloat16;
+}
+
+static bool TryMudnnBinary(const TensorIteratorBase& iter, BINARY_MODE mode) {
+  const auto type = iter.common_dtype();
+  if (!SupportType(type) ||
+      (mode == BINARY_MODE::POW && c10::isIntegralType(type, true)) ||
+      iter.output().dim() > MudnnMaxTensorDim() || iter.dtype() != type ||
+      iter.input_dtype(0) != type || iter.input_dtype(1) != type ||
+      iter.is_cpu_scalar(1) || iter.is_cpu_scalar(2)) {
+    return false;
+  }
+  if (iter.numel() != 0) {
+    auto output = CreateMUTensorNoPermute(iter.output());
+    auto left = CreateMUTensorNoPermute(iter.input(0));
+    auto right = CreateMUTensorNoPermute(iter.input(1));
+    Binary op;
+    SetBinary(op, mode);
+    CHECK_MUDNN_STATUS(
+        op.Run(GetMudnnHandle(), output, left, right), "Run binary");
+  }
+  return true;
+}
+
+TORCH_IMPL_FUNC(MaximumTensorOut)
+(const Tensor& self, const Tensor& other, const Tensor& result) {
+  if (!TryMudnnBinary(*this, BINARY_MODE::MAX)) {
+    native::maximum_stub(device_type(), *this);
+  }
+}
+
+TORCH_IMPL_FUNC(MinimumTensorOut)
+(const Tensor& self, const Tensor& other, const Tensor& result) {
+  if (!TryMudnnBinary(*this, BINARY_MODE::MIN)) {
+    native::minimum_stub(device_type(), *this);
+  }
+}
+
+TORCH_IMPL_FUNC(PowTensorOut)
+(const Tensor& self, const Tensor& exponent, const Tensor& result) {
+  if (!TryMudnnBinary(*this, BINARY_MODE::POW)) {
+    native::pow_tensor_tensor_stub(device_type(), *this);
+  }
+}
+
+TORCH_IMPL_FUNC(PowScalarOut)
+(const Tensor& self, const Scalar& exponent, const Tensor& result) {
+  const auto type = input_dtype();
+  if (exponent.equal(0.0) || exponent.equal(false)) {
+    result.fill_(1);
+  } else if (exponent.equal(1.0) || exponent.equal(true)) {
+    result.copy_(self);
+  } else if (
+      (type == kFloat || type == kHalf || type == kBFloat16) &&
+      dtype() == type && result.dim() <= MudnnMaxTensorDim()) {
+    if (numel() == 0) {
+      return;
+    }
+    auto base = CreateMUTensorNoPermute(input(0));
+    auto output = CreateMUTensorNoPermute(result);
+    Unary op;
+    SetUnary(op, UNARY_MODE::POW, exponent.toDouble());
+    CHECK_MUDNN_STATUS(op.Run(GetMudnnHandle(), output, base), "Run pow");
+  } else {
+    native::pow_tensor_scalar_stub(device_type(), *this, exponent);
+  }
 }
 
 inline bool SupportOptimizeScalarToUnary(
@@ -298,24 +365,6 @@ void BinaryCall(
   Tensor self_ = PrepareElementwiseOperand(self_tmp, output);
   Tensor other_ = PrepareElementwiseOperand(other_tmp, output);
 
-  if (m == BINARY_MODE::MAX && self_.scalar_type() == ScalarType::Double) {
-    auto iter = TensorIterator::binary_op(output, self_, other_);
-    at::native::maximum_stub(iter.device_type(), iter);
-    return;
-  }
-
-  // TODO(kang.chen): mudnn not support int, cast to float temporarily.
-  bool is_trans = false;
-  ScalarType out_dtype = at::ScalarType::Long;
-  if (m == BINARY_MODE::POW &&
-      at::isIntegralType(self_tmp.scalar_type(), false) &&
-      at::isIntegralType(other_tmp.scalar_type(), false)) {
-    is_trans = true;
-    out_dtype = output.scalar_type();
-    self_ = self_tmp.to(ScalarType::Float);
-    other_ = other_tmp.to(ScalarType::Float);
-    output = output.to(ScalarType::Float);
-  }
   muTensor musa_self = CreateMUTensor(self_);
   muTensor musa_other = CreateMUTensor(other_);
   muTensor musa_out = CreateMUTensor(output);
@@ -324,9 +373,6 @@ void BinaryCall(
   SetBinary(bop, m);
   CHECK_MUDNN_STATUS(
       bop.Run(h, musa_out, musa_self, musa_other), "Run " + op_name);
-  if (is_trans) {
-    output = output.to(out_dtype);
-  }
 }
 
 extern Tensor create_out(
@@ -456,12 +502,9 @@ DEFINE_BINARY_OP(GreaterEqual, BINARY_MODE::GE)
 DEFINE_BINARY_OP(LessEqual, BINARY_MODE::LE)
 DEFINE_BINARY_OP(Remainder, BINARY_MODE::FLOORMOD)
 DEFINE_BINARY_OP(Less, BINARY_MODE::LT)
-DEFINE_BINARY_OP(Maximum, BINARY_MODE::MAX)
-DEFINE_BINARY_OP(Minimum, BINARY_MODE::MIN)
 DEFINE_BINARY_OP(LogicalAnd, BINARY_MODE::LOGICAL_AND)
 DEFINE_BINARY_OP(LogicalOr, BINARY_MODE::LOGICAL_OR)
 DEFINE_BINARY_OP(LogicalXor, BINARY_MODE::LOGICAL_XOR)
-DEFINE_BINARY_OP(Pow, BINARY_MODE::POW)
 
 Tensor RemainderScalarTensor(const Scalar& self, const Tensor& other) {
   auto self_tmp = at::full_like(other, self, kMUSA);

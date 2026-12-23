@@ -3,7 +3,6 @@ import torch
 import pytest
 from torch_musa import testing
 
-
 pool_configs = [
     # input_shape, output_shape, is_channels_last
     # pool 1d cases
@@ -77,3 +76,34 @@ def test_adaptive_pool(config, dtype, return_indices, train, pool_mode):
     elif dtype == torch.bfloat16:
         test.check_musabf16_vs_musafp16({"input": input_data}, train=train)
     test.check_grad_fn()
+
+
+@pytest.mark.parametrize(
+    "shape,layout",
+    (
+        ((3, 5, 7), "contiguous"),
+        ((3, 5, 7), "transpose"),
+        ((2, 3, 5, 7), "contiguous"),
+        ((2, 3, 5, 7), "transpose"),
+        ((2, 3, 5, 7), "channels_last"),
+    ),
+)
+@pytest.mark.parametrize("output_size", ((1, 1), (2, 3), (7, 9)))
+def test_double_adaptive_avg_pool2d(shape, output_size, layout):
+    values = torch.randn(shape, dtype=torch.float64)
+    if layout == "transpose":
+        values = values.transpose(-1, -2)
+    elif layout == "channels_last":
+        values = values.contiguous(memory_format=torch.channels_last)
+    device_values = values.musa().detach().requires_grad_(True)
+    values.requires_grad_(True)
+    expected = torch.nn.functional.adaptive_avg_pool2d(values, output_size)
+    actual = torch.nn.functional.adaptive_avg_pool2d(device_values, output_size)
+    torch.testing.assert_close(actual.cpu(), expected)
+    gradient = torch.randn_like(expected)
+    expected.backward(gradient)
+    actual.backward(gradient.musa())
+    torch.testing.assert_close(device_values.grad.cpu(), values.grad)
+    out = torch.empty(0, dtype=torch.float64, device="musa")
+    torch.ops.aten.adaptive_avg_pool2d.out(device_values.detach(), output_size, out=out)
+    torch.testing.assert_close(out.cpu(), expected.detach())

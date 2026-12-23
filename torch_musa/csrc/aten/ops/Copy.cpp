@@ -231,6 +231,9 @@ void mtgpu_impl_copy_d2d(
           dst, dst_device.index(), src, src_device.index(), size, copy_stream));
     } else if (
         src_device == dst_device && !tensor_src.is_complex() &&
+        tensor_src.scalar_type() != ScalarType::UInt16 &&
+        tensor_src.scalar_type() != ScalarType::UInt32 &&
+        tensor_src.scalar_type() != ScalarType::UInt64 &&
         tensor_src.dim() <= 8 && tensor_self.dim() <= 8) {
       // we call the identity op to implement memcpy(d2d), which has better
       // performance

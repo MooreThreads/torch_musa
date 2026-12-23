@@ -5,6 +5,7 @@
 #include <ATen/native/ReduceOps.h>
 #include <ATen/native/SharedReduceOps.h>
 #include <ATen/native/TensorIterator.h>
+#include <ATen/musa/NumericLimits.muh>
 
 #include "torch_musa/csrc/aten/ops/musa/Reduce.muh"
 
@@ -78,5 +79,22 @@ static void mean_kernel_cuda(TensorIterator& iter) {
 
 REGISTER_DISPATCH(std_var_stub, &std_var_kernel_cuda);
 REGISTER_DISPATCH(mean_stub, &mean_kernel_cuda);
+
+template <bool is_max>
+static void arg_extreme_kernel(TensorIterator& iter) {
+  AT_DISPATCH_ALL_TYPES_AND2(
+      kHalf, kBFloat16, iter.input_dtype(), "arg_extreme_musa", [&]() {
+        using acc_t = at::opmath_type<scalar_t>;
+        using ops_t =
+            std::conditional_t<is_max, ArgMaxOps<acc_t>, ArgMinOps<acc_t>>;
+        const auto initial = is_max ? at::numeric_limits<acc_t>::lower_bound()
+                                    : at::numeric_limits<acc_t>::upper_bound();
+        at::native_musa_reduce::gpu_reduce_kernel<scalar_t, int64_t>(
+            iter, ops_t{}, thrust::pair<acc_t, int64_t>(initial, 0));
+      });
+}
+
+REGISTER_DISPATCH(argmax_stub, &arg_extreme_kernel<true>);
+REGISTER_DISPATCH(argmin_stub, &arg_extreme_kernel<false>);
 
 } // namespace at::native

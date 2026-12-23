@@ -76,6 +76,7 @@ file(
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Activation.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Distributions.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Resize.cpp
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/ScanKernels.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Sort.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Sorting.cpp
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Equal.cpp
@@ -144,6 +145,7 @@ file(
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/ActivationSiluKernel.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/ActivationThresholdKernel.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/AdaptiveMaxPooling3d.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/AdaptiveAveragePooling.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/AmpKernels.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/AveragePool3d.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Bucketization.mu
@@ -215,6 +217,7 @@ file(
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Normalization.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/NLLLoss2d.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/PointwiseOpsKernel.mu
+  ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/PowKernel.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/Randperm.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/RangeFactories.mu
   ${GENERATED_PORTING_DIR}/aten/src/ATen/native/musa/ReduceAMinMaxKernel.mu

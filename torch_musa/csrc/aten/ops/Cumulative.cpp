@@ -1,6 +1,6 @@
 #include <ATen/Config.h>
 #include <ATen/Dispatch.h>
-#include <ATen/native/ReduceOpsUtils.h>
+#include <ATen/native/ReduceOps.h>
 
 #include <optional>
 
@@ -14,13 +14,10 @@
 #include <ATen/ops/cumsum_native.h>
 #endif
 
-#include <ATen/native/musa/ScanKernels.h>
-
 #include "torch_musa/csrc/aten/mudnn/Cum.h"
 #include "torch_musa/csrc/aten/mudnn/Tensor.h"
 #include "torch_musa/csrc/aten/utils/MudnnUtils.h"
 #include "torch_musa/csrc/aten/utils/Utils.h"
-#include "torch_musa/csrc/core/MUSAGuard.h"
 
 namespace at::musa {
 
@@ -33,7 +30,6 @@ void CumulativeKernel(
     const Tensor& in,
     int64_t dim,
     CUM_MODE mode) {
-  const c10::musa::MUSAGuard device_guard(in.device());
   auto in_ctype = in.scalar_type();
   auto out_ctype = out.scalar_type();
 
@@ -84,27 +80,23 @@ void CumulativeKernel(
       });
 }
 
-template <CUM_MODE mode>
-void CumulativeImpl(const Tensor& self, int64_t dim, const Tensor& result) {
+template <typename Stub>
+void CumulativeImpl(
+    const Tensor& self,
+    int64_t dim,
+    const Tensor& result,
+    CUM_MODE mode,
+    Stub& stub) {
   if (self.dim() == 0) {
     result.fill_(self);
   } else if (self.numel() == 0) {
     result.zero_();
   } else {
     dim = maybe_wrap_dim(dim, self.dim());
-    if (self.is_complex() || result.is_complex()) {
-      // use porting kernel
-      const c10::musa::MUSAGuard device_guard(self.device());
-      auto contig_in = self.to(result.scalar_type());
-      auto contig_out = result.contiguous();
-      if constexpr (mode == CUM_MODE::ADD) {
-        at::native::launch_cumsum_cuda_kernel(contig_out, contig_in, dim);
-      } else {
-        at::native::launch_cumprod_cuda_kernel(contig_out, contig_in, dim);
-      }
-      if (!result.is_same(contig_out)) {
-        result.copy_(contig_out);
-      }
+    if (self.is_complex() || result.is_complex() ||
+        self.scalar_type() == ScalarType::Double ||
+        result.scalar_type() == ScalarType::Double) {
+      stub(self.device().type(), result, self.to(result.scalar_type()), dim);
     } else {
       CumulativeKernel(result, self, dim, mode);
     }
@@ -118,7 +110,7 @@ TORCH_IMPL_FUNC(CumSumOut)
  int64_t dim,
  std::optional<ScalarType> dtype,
  const Tensor& result) {
-  CumulativeImpl<CUM_MODE::ADD>(self, dim, result);
+  CumulativeImpl(self, dim, result, CUM_MODE::ADD, at::native::cumsum_stub);
 }
 
 TORCH_IMPL_FUNC(CumProdOut)
@@ -126,7 +118,7 @@ TORCH_IMPL_FUNC(CumProdOut)
  int64_t dim,
  std::optional<ScalarType> dtype,
  const Tensor& result) {
-  CumulativeImpl<CUM_MODE::MUL>(self, dim, result);
+  CumulativeImpl(self, dim, result, CUM_MODE::MUL, at::native::cumprod_stub);
 }
 
 } // namespace at::musa

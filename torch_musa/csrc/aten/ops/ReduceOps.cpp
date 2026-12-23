@@ -18,10 +18,14 @@
 #include <ATen/ops/amin_native.h>
 #include <ATen/ops/aminmax.h>
 #include <ATen/ops/aminmax_native.h>
+#include <ATen/ops/argmax_native.h>
+#include <ATen/ops/argmin_native.h>
 #include <ATen/ops/full.h>
 #include <ATen/ops/imag.h>
 #include <ATen/ops/kthvalue_native.h>
+#include <ATen/ops/max_native.h>
 #include <ATen/ops/median_native.h>
+#include <ATen/ops/min_native.h>
 #include <ATen/ops/nanmedian_native.h>
 #include <ATen/ops/std_native.h>
 #include <ATen/ops/var_native.h>
@@ -142,6 +146,119 @@ at::Tensor& ReduceOp(
   CHECK_MUDNN_STATUS(r.Run(h, out_m, in_m, InternalMemAlloc), "Run");
 
   return out;
+}
+
+static void ReduceIndicesCall(
+    const Tensor& output,
+    const Tensor& indices,
+    const Tensor& self,
+    int64_t dim,
+    Mode mode) {
+  if (self.numel() == 0) {
+    return;
+  }
+  if (self.dim() == 0) {
+    output.copy_(self);
+    indices.zero_();
+    return;
+  }
+
+  Tensor out_tmp = FormatContiguous(output, at::MemoryFormat::Contiguous);
+  Tensor indices_tmp = FormatContiguous(indices, at::MemoryFormat::Contiguous);
+
+  auto out = CreateMUTensor(out_tmp);
+  auto ids = CreateMUTensor(indices_tmp);
+  auto in = CreateMUTensor(self, false);
+
+  auto& handle = GetMudnnHandle();
+  ::musa::dnn::Reduce reduce;
+  int dim_int = dim;
+  SetReduce(reduce, mode, 1, &dim_int);
+  CHECK_MUDNN_STATUS(
+      reduce.RunWithIndices(handle, out, ids, in, InternalMemAlloc),
+      "RunWithIndices");
+
+  if (C10_UNLIKELY(!output.is_same(out_tmp))) {
+    output.copy_(out_tmp);
+  }
+  if (C10_UNLIKELY(!indices.is_same(indices_tmp))) {
+    indices.copy_(indices_tmp);
+  }
+}
+
+TORCH_IMPL_FUNC(MaxDimMax)
+(const Tensor& self,
+ int64_t dim,
+ bool keepdim,
+ const Tensor& output,
+ const Tensor& indices) {
+  ReduceIndicesCall(output, indices, self, dim, Mode::MAX);
+}
+
+TORCH_IMPL_FUNC(MinDimMin)
+(const Tensor& self,
+ int64_t dim,
+ bool keepdim,
+ const Tensor& output,
+ const Tensor& indices) {
+  ReduceIndicesCall(output, indices, self, dim, Mode::MIN);
+}
+
+template <typename Stub>
+static void ArgReduceOut(
+    const Tensor& self,
+    std::optional<int64_t> dim,
+    bool keepdim,
+    const Tensor& result,
+    Mode mode,
+    Stub& stub) {
+  if (self.numel() == 0) {
+    return;
+  }
+  const auto input = dim.has_value() ? self : self.reshape({-1});
+  int axis = maybe_wrap_dim(dim.value_or(0), input.dim());
+  if (input.dim() == 0 || input.size(axis) == 1) {
+    result.zero_();
+    return;
+  }
+  if (self.is_floating_point() || input.dim() > MudnnMaxTensorDim()) {
+    auto output = dim.has_value() ? result : result.reshape({});
+    auto iter = at::meta::make_reduction(
+        input,
+        output,
+        IntArrayRef(axis),
+        dim.has_value() && keepdim,
+        self.scalar_type());
+    stub(iter.device_type(), iter);
+    return;
+  }
+  auto output = FormatContiguous(result, MemoryFormat::Contiguous);
+  auto indices = CreateMUTensor(output);
+  auto values = CreateMUTensor(input, false);
+  ::musa::dnn::Reduce reduce;
+  SetReduce(reduce, mode, 1, &axis);
+  CHECK_MUDNN_STATUS(
+      reduce.RunIndices(GetMudnnHandle(), indices, values, InternalMemAlloc),
+      "RunIndices");
+  if (!result.is_same(output)) {
+    result.copy_(output);
+  }
+}
+
+TORCH_IMPL_FUNC(argmax_out_musa)
+(const Tensor& self,
+ std::optional<int64_t> dim,
+ bool keepdim,
+ const Tensor& result) {
+  ArgReduceOut(self, dim, keepdim, result, Mode::MAX, native::argmax_stub);
+}
+
+TORCH_IMPL_FUNC(argmin_out_musa)
+(const Tensor& self,
+ std::optional<int64_t> dim,
+ bool keepdim,
+ const Tensor& result) {
+  ArgReduceOut(self, dim, keepdim, result, Mode::MIN, native::argmin_stub);
 }
 
 TORCH_IMPL_FUNC(AMinOut)

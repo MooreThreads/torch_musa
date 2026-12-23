@@ -28,6 +28,30 @@
   dispatch:
     PrivateUse1: AMinOut
 
+- func: max.dim
+  dispatch:
+    QuantizedPrivateUse1: QMax
+- func: max.dim_max
+  dispatch:
+    PrivateUse1: MaxDimMax
+
+- func: min.dim
+  dispatch:
+    QuantizedPrivateUse1: QMin
+- func: min.dim_min
+  dispatch:
+    PrivateUse1: MinDimMin
+
+- func: maximum
+- func: maximum.out
+  dispatch:
+    PrivateUse1: MaximumTensorOut
+
+- func: minimum
+- func: minimum.out
+  dispatch:
+    PrivateUse1: MinimumTensorOut
+
 - func: sort.stable
 - func: sort.values_stable
   dispatch:
@@ -55,6 +79,22 @@
 - func: bitwise_not
 - func: bitwise_not_
 - func: bitwise_not.out
+
+- func: neg
+  dispatch:
+    SparsePrivateUse1: neg_sparse
+    SparseCsrPrivateUse1: neg_sparse_csr
+    NestedTensorPrivateUse1: NestedTensor_neg
+- func: neg_
+  dispatch:
+    SparsePrivateUse1: neg_sparse_
+    SparseCsrPrivateUse1: neg_sparse_csr_
+    NestedTensorPrivateUse1: NestedTensor_neg_
+- func: neg.out
+  dispatch:
+    PrivateUse1: NegOut
+    SparsePrivateUse1: neg_out_sparse
+    SparseCsrPrivateUse1: neg_sparse_csr_out
 
 - func: sgn
   dispatch:
@@ -162,6 +202,20 @@
 
 - func: logaddexp2
 - func: logaddexp2.out
+
+- func: round
+  dispatch:
+    SparsePrivateUse1: round_sparse
+    SparseCsrPrivateUse1: round_sparse_csr
+- func: round_
+  dispatch:
+    SparsePrivateUse1: round_sparse_
+    SparseCsrPrivateUse1: round_sparse_csr_
+- func: round.out
+  dispatch:
+    PrivateUse1: RoundOut
+    SparsePrivateUse1: round_sparse_out
+    SparseCsrPrivateUse1: round_sparse_csr_out
 
 - func: round.decimals
 - func: round_.decimals
@@ -273,6 +327,21 @@
 - func: adaptive_max_pool3d_backward
 - func: adaptive_max_pool3d_backward.grad_input
 
+- func: pow.Tensor_Scalar
+  dispatch:
+    SparsePrivateUse1: pow_sparse_scalar
+- func: pow_.Scalar
+- func: pow.Tensor_Scalar_out
+  dispatch:
+    PrivateUse1: PowScalarOut
+    SparsePrivateUse1: pow_out_sparse_scalar
+
+- func: pow.Tensor_Tensor
+- func: pow_.Tensor
+- func: pow.Tensor_Tensor_out
+  dispatch:
+    PrivateUse1: PowTensorOut
+
 - func: pow.Scalar
 - func: pow.Scalar_out
 
@@ -337,6 +406,18 @@
 
 - func: fractional_max_pool3d
 - func: fractional_max_pool3d.output
+
+- func: addcmul
+- func: addcmul_
+- func: addcmul.out
+  dispatch:
+    PrivateUse1: AddcMulOut
+
+- func: addcdiv
+- func: addcdiv_
+- func: addcdiv.out
+  dispatch:
+    PrivateUse1: AddcDivOut
 
 - func: _addmm_activation
 - func: _addmm_activation.out
@@ -672,6 +753,36 @@
   dispatch:
     PrivateUse1: CumProdOut
 
+- func: mm
+  dispatch:
+    SparsePrivateUse1: _sparse_mm
+    SparseCsrPrivateUse1: _sparse_csr_mm
+- func: mm.out
+  dispatch:
+    PrivateUse1: MmOut
+    SparsePrivateUse1: _sparse_mm_out
+    SparseCsrPrivateUse1: _sparse_csr_mm_out
+
+- func: addmm
+  dispatch:
+    SparsePrivateUse1: addmm_sparse_dense_cuda
+    SparseCsrPrivateUse1: addmm_sparse_compressed_dense
+- func: addmm_
+  dispatch:
+    SparsePrivateUse1: s_addmm_sparse_dense_cuda_
+- func: addmm.out
+  dispatch:
+    PrivateUse1: addmm_out_musa
+    SparsePrivateUse1: addmm_out_sparse_dense_cuda
+    SparseCsrPrivateUse1: addmm_out_sparse_compressed_cuda
+
+- func: addmv
+- func: addmv_
+- func: addmv.out
+  dispatch:
+    PrivateUse1: AddMvOut
+    SparseCsrPrivateUse1: addmv_out_sparse_compressed_cuda
+
 - func: bmm
   dispatch:
     SparsePrivateUse1: bmm_sparse_cuda
@@ -968,26 +1079,6 @@
     PrivateUse1: SqrtOut
     SparsePrivateUse1: sqrt_sparse_out
     SparseCsrPrivateUse1: sqrt_sparse_csr_out
-
-- func: round
-  device_guard: True
-  dispatch:
-    PrivateUse1: Round
-    SparsePrivateUse1: round_sparse
-    SparseCsrPrivateUse1: round_sparse_csr
-- func: round_
-  device_guard: True
-  dispatch:
-    PrivateUse1: Round_
-    SparsePrivateUse1: round_sparse_
-    SparseCsrPrivateUse1: round_sparse_csr_
-- func: round.out
-  device_guard: True
-  structured: false
-  dispatch:
-    PrivateUse1: RoundOut
-    SparsePrivateUse1: round_sparse_out
-    SparseCsrPrivateUse1: round_sparse_csr_out
 
 - func: rsqrt
   dispatch:
@@ -1341,43 +1432,6 @@
     PrivateUse1: SinOut
     SparsePrivateUse1: sin_sparse_out
     SparseCsrPrivateUse1: sin_sparse_csr_out
-
-- func: neg
-  device_guard: True
-  dispatch:
-    PrivateUse1: Neg
-    SparsePrivateUse1: neg_sparse
-    SparseCsrPrivateUse1: neg_sparse_csr
-    NestedTensorPrivateUse1: NestedTensor_neg
-- func: neg_
-  device_guard: True
-  dispatch:
-    PrivateUse1: Neg_
-    SparsePrivateUse1: neg_sparse_
-    SparseCsrPrivateUse1: neg_sparse_csr_
-    NestedTensorPrivateUse1: NestedTensor_neg_
-- func: neg.out
-  device_guard: True
-  structured: false
-  dispatch:
-    PrivateUse1: NegOut
-    SparsePrivateUse1: neg_out_sparse
-    SparseCsrPrivateUse1: neg_sparse_csr_out
-
-- func: pow.Tensor_Scalar
-  device_guard: True
-  dispatch:
-    PrivateUse1: PowScalar
-    SparsePrivateUse1: pow_sparse_scalar
-- func: pow_.Scalar
-  dispatch:
-    PrivateUse1: PowScalar_
-- func: pow.Tensor_Scalar_out
-  device_guard: True
-  structured: false
-  dispatch:
-    PrivateUse1: PowScalarOut
-    SparsePrivateUse1: pow_out_sparse_scalar
 
 - func: leaky_relu
   dispatch:
@@ -1990,33 +2044,6 @@
   dispatch:
     PrivateUse1: FloorDivideTensorOut
     SparsePrivateUse1: floor_divide_out_sparse_zerodim
-
-- func: minimum
-  dispatch:
-    PrivateUse1: MinimumTensor
-- func: minimum.out
-  structured: false
-  dispatch:
-    PrivateUse1: MinimumTensorOut
-
-- func: maximum
-  dispatch:
-    PrivateUse1: MaximumTensor
-- func: maximum.out
-  structured: false
-  dispatch:
-    PrivateUse1: MaximumTensorOut
-
-- func: pow.Tensor_Tensor
-  dispatch:
-    PrivateUse1: PowTensor
-- func: pow_.Tensor
-  dispatch:
-    PrivateUse1: PowTensor_
-- func: pow.Tensor_Tensor_out
-  structured: false
-  dispatch:
-    PrivateUse1: PowTensorOut
 
 - func: bucketize.Tensor
   device_check: ExactSame
@@ -3150,42 +3177,6 @@
   dispatch:
     PrivateUse1: VDot
 
-- func: addmv
-  dispatch:
-    PrivateUse1: AddMv
-- func: addmv_
-  dispatch:
-    PrivateUse1: AddMv_
-- func: addmv.out
-  structured: false
-  device_check: ExactSame
-  device_guard: True
-  dispatch:
-    PrivateUse1: AddMvOut
-    SparseCsrPrivateUse1: addmv_out_sparse_compressed_cuda
-
-- func: addmm
-  device_check: ExactSame
-  device_guard: True
-  dispatch:
-    PrivateUse1: AddMm
-    SparsePrivateUse1: addmm_sparse_dense_cuda
-    SparseCsrPrivateUse1: addmm_sparse_compressed_dense
-- func: addmm_
-  device_check: ExactSame
-  device_guard: True
-  dispatch:
-    PrivateUse1: AddMm_
-    SparsePrivateUse1: s_addmm_sparse_dense_cuda_
-- func: addmm.out
-  structured: false
-  device_check: ExactSame
-  device_guard: True
-  dispatch:
-    PrivateUse1: AddMmOut
-    SparsePrivateUse1: addmm_out_sparse_dense_cuda
-    SparseCsrPrivateUse1: addmm_out_sparse_compressed_cuda
-
 - func: addmm.dtype
   dispatch:
     PrivateUse1: _AddMmDtype
@@ -3193,21 +3184,6 @@
   dispatch:
     PrivateUse1: _AddMmDtypeOut
 
-- func: mm
-  device_check: ExactSame
-  device_guard: True
-  dispatch:
-    PrivateUse1: Mm
-    SparsePrivateUse1: _sparse_mm
-    SparseCsrPrivateUse1: _sparse_csr_mm
-- func: mm.out
-  structured: false
-  device_check: ExactSame
-  device_guard: True
-  dispatch:
-    PrivateUse1: MmOut
-    SparsePrivateUse1: _sparse_mm_out
-    SparseCsrPrivateUse1: _sparse_csr_mm_out
 - func: mm.dtype
   dispatch:
     PrivateUse1: _MmDtype
@@ -3220,12 +3196,7 @@
   device_check: ExactSame
   device_guard: True
   dispatch:
-    PrivateUse1: Mv
     SparsePrivateUse1: mv_sparse
-
-- func: mv.out
-  dispatch:
-    PrivateUse1: MvOut
 
 - func: bmm.dtype
   dispatch:
@@ -3268,15 +3239,20 @@
     PrivateUse1: OneHot
 
 - func: adaptive_avg_pool2d.out
+  device_check: ExactSame
+  device_guard: True
   dispatch:
     PrivateUse1: AdaptiveAvgPool2dOut
 
 - func: _adaptive_avg_pool2d
+  device_guard: True
   dispatch:
     PrivateUse1: AdaptiveAvgPool2d
     QuantizedPrivateUse1: AdaptiveAvgPool2dQuantized
 
 - func: _adaptive_avg_pool2d_backward
+  device_check: ExactSame
+  device_guard: True
   dispatch:
     PrivateUse1: AdaptiveAvgPool2dBwd
 
@@ -3480,15 +3456,6 @@
   dispatch:
     PrivateUse1: MaxUnaryOut
 
-- func: max.dim
-  dispatch:
-    PrivateUse1: MaxDim
-    QuantizedPrivateUse1: QMax
-- func: max.dim_max
-  structured: false
-  dispatch:
-    PrivateUse1: MaxDimMax
-
 - func: min
   dispatch:
     PrivateUse1: MinAll
@@ -3497,15 +3464,6 @@
   device_guard: True
   dispatch:
     PrivateUse1: MinUnaryOut
-
-- func: min.dim
-  dispatch:
-    PrivateUse1: MinDim
-    QuantizedPrivateUse1: QMin
-- func: min.dim_min
-  structured: false
-  dispatch:
-    PrivateUse1: MinDimMin
 
 - func: all
   dispatch:
@@ -3860,28 +3818,6 @@
   dispatch:
     PrivateUse1: WhereSelfOut
     NestedTensorPrivateUse1: NestedTensor_where_out
-
-- func: addcdiv
-  dispatch:
-    PrivateUse1: AddcDiv
-- func: addcdiv_
-  dispatch:
-    PrivateUse1: AddcDiv_
-- func: addcdiv.out
-  structured: false
-  dispatch:
-    PrivateUse1: AddcDivOut
-
-- func: addcmul
-  dispatch:
-    PrivateUse1: AddcMul
-- func: addcmul_
-  dispatch:
-    PrivateUse1: AddcMul_
-- func: addcmul.out
-  structured: false
-  dispatch:
-    PrivateUse1: AddcMulOut
 
 - func: topk
   dispatch:

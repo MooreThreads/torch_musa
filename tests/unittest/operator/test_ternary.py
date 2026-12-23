@@ -703,6 +703,79 @@ def test_addcmul_bf16_inplace(input_data, dtype, value):
     test.check_res(cpu_to_fp32=True)
 
 
+@pytest.mark.parametrize(
+    "dtypes",
+    (
+        (torch.int64, torch.int32, torch.int16),
+        (torch.float64, torch.float32, torch.float16),
+        (torch.float32, torch.float16, torch.float32),
+    ),
+)
+def test_addcmul_promotion(dtypes):
+    inputs = [torch.arange(4, dtype=dtype) for dtype in dtypes]
+    expected = torch.addcmul(*inputs, value=2)
+    actual = torch.addcmul(*(value.musa() for value in inputs), value=2)
+    torch.testing.assert_close(actual.cpu(), expected)
+
+
+@pytest.mark.parametrize("dtype", (torch.complex64, torch.complex128))
+def test_complex_where_broadcast_and_out(dtype):
+    condition = torch.tensor([[True], [False]])
+    first = torch.tensor(
+        [complex(1, 2), complex(float("nan"), 1), complex(-3, 4)], dtype=dtype
+    )
+    second = torch.tensor(complex(7, -2), dtype=dtype)
+    expected = torch.where(condition, first, second)
+    out = torch.empty((3, 2), device="musa", dtype=dtype).t()
+    actual = torch.where(condition.musa(), first.musa(), second.musa(), out=out)
+    torch.testing.assert_close(actual.cpu(), expected, equal_nan=True)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    (
+        torch.float64,
+        torch.float8_e4m3fn,
+        torch.float8_e5m2,
+        torch.float8_e4m3fnuz,
+        torch.float8_e5m2fnuz,
+        torch.float8_e8m0fnu,
+    ),
+)
+def test_where_double_and_float8(dtype):
+    condition = torch.tensor([[True], [False]])
+    first = torch.tensor([1.0, 2.0, 4.0], dtype=dtype)
+    second = torch.tensor(8.0, dtype=dtype)
+    expected = torch.where(condition, first, second)
+    out = torch.empty((3, 2), device="musa", dtype=dtype).t()
+    actual = torch.where(condition.musa(), first.musa(), second.musa(), out=out)
+    assert actual is out
+    torch.testing.assert_close(actual.cpu().double(), expected.double())
+
+
+def test_complex_where_rejects_real_output():
+    condition = torch.tensor([True, False], device="musa")
+    first = torch.ones(2, device="musa", dtype=torch.complex64)
+    with pytest.raises(RuntimeError, match="Expected out type"):
+        torch.where(condition, first, first, out=torch.empty(2, device="musa"))
+
+
+@pytest.mark.parametrize("op", (torch.addcmul, torch.addcdiv))
+def test_ternary_double_strided_out(op):
+    base = torch.arange(6, dtype=torch.float64).reshape(2, 3)
+    first = torch.ones(2, 1, dtype=torch.float32)
+    second = torch.tensor([1.0, 2.0, 4.0])
+    out = torch.empty(3, 2, dtype=base.dtype, device="musa").t()
+    op(base.musa(), first.musa(), second.musa(), value=2, out=out)
+    torch.testing.assert_close(out.cpu(), op(base, first, second, value=2))
+
+
+def test_addcdiv_rejects_integer_division():
+    values = torch.ones(3, device="musa", dtype=torch.int32)
+    with pytest.raises(RuntimeError, match="Integer division"):
+        torch.addcdiv(values, values, values)
+
+
 @testing.test_on_nonzero_card_if_multiple_musa_device(0)
 @pytest.mark.parametrize("input_data", input_datas)
 @pytest.mark.parametrize("dtype", [torch.float32])

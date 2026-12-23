@@ -174,3 +174,13 @@ def test_copy_fp4_peer(dtype):
         result = destination.clone()
     stream.synchronize()
     assert torch.equal(result.view(torch.uint8).cpu(), source.t())
+
+
+@pytest.mark.parametrize("dtype", (torch.uint16, torch.uint32, torch.uint64))
+@pytest.mark.parametrize("shape", ((3,), (2, 3)))
+def test_unsigned_copy(dtype, shape):
+    values = torch.tensor([0, 1, 100], dtype=dtype)
+    source = values.musa()
+    target = torch.empty(shape, dtype=dtype, device="musa")
+    target.copy_(source)
+    torch.testing.assert_close(target.cpu(), values.expand(shape))

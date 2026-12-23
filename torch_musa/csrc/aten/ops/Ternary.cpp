@@ -1,5 +1,4 @@
-#include <ATen/ExpandUtils.h>
-#include <ATen/native/BinaryOps.h>
+#include <ATen/native/PointwiseOps.h>
 #include <c10/util/ArrayRef.h>
 #include <torch/library.h>
 #include <optional>
@@ -8,6 +7,8 @@
 #include <ATen/Functions.h>
 #include <ATen/NativeFunctions.h>
 #else
+#include <ATen/ops/addcdiv_native.h>
+#include <ATen/ops/addcmul_native.h>
 #include <ATen/ops/full_like.h>
 #include <ATen/ops/result_type.h>
 #include <ATen/ops/result_type_native.h>
@@ -28,7 +29,7 @@ using TERNARY_MODE = ::musa::dnn::Ternary::Mode;
 
 namespace {
 void TernaryCall(
-    Tensor& output,
+    const Tensor& output,
     const Tensor& self,
     const Tensor& input1,
     const Tensor& input2,
@@ -38,7 +39,6 @@ void TernaryCall(
           input1.numel() == 0 || input2.numel() == 0 || self.numel() == 0)) {
     return;
   }
-  c10::musa::MUSAGuard device_guard(self.device());
   muHandle& h = GetMudnnHandle();
   ::musa::dnn::Ternary top;
 
@@ -60,58 +60,27 @@ void TernaryCall(
   auto input1_mt = CreateMUTensor(input1);
   auto input2_mt = CreateMUTensor(input2);
   auto self_mt = CreateMUTensor(self);
-  // output should be contiguous, caller should be responsible for this
   auto om_mt = CreateMUTensor(output);
   CHECK_MUDNN_STATUS(top.Run(h, om_mt, self_mt, input1_mt, input2_mt), "Run");
 }
 
-/**
- * @brief Ternary operations convention. All of the function params that are
- * tensors could be non-contiguous, be careful.
- *
- * @param self input tensor
- * @param input1 first of the two operands
- * @param input2 second of the two operands
- * @param alpha_scalar scaling factor
- * @param output output tensor to write result
- * @param m Ternary Mode Type.
- */
-void TernarycommonDtypeCall(
-    const Tensor& self,
-    const Tensor& input1,
-    const Tensor& input2,
-    Scalar const& alpha_scalar,
-    Tensor& output,
-    TERNARY_MODE m) {
-  auto common_dtype = at::result_type(input1, input2);
-  at::native::alpha_check(common_dtype, alpha_scalar);
-
-  auto out_shape = at::infer_size(
-      at::infer_size(input1.sizes(), input2.sizes()), self.sizes());
-  if (output.sizes() != out_shape) {
-    output.resize_(out_shape);
+bool CanUseMudnnTernary(const TensorIteratorBase& iter) {
+  const auto dtype = iter.common_dtype();
+  if (iter.output().dim() > MudnnMaxTensorDim() ||
+      (dtype != kFloat && dtype != kHalf && dtype != kBFloat16 &&
+       !c10::isIntegralType(dtype, false))) {
+    return false;
   }
-  // WARN: output created by torch, which could be non-contiguous.
-  Tensor contiguous_output =
-      FormatContiguous(output, at::MemoryFormat::Contiguous);
-
-  Tensor contiguous_self = FormatContiguous(self, at::MemoryFormat::Contiguous);
-  Tensor contiguous_input1 =
-      FormatContiguous(input1, at::MemoryFormat::Contiguous);
-  Tensor contiguous_input2 =
-      FormatContiguous(input2, at::MemoryFormat::Contiguous);
-
-  TernaryCall(
-      contiguous_output,
-      contiguous_self,
-      contiguous_input1,
-      contiguous_input2,
-      m,
-      alpha_scalar);
-
-  if (output.data_ptr() != contiguous_output.data_ptr()) {
-    output.copy_(contiguous_output);
+  for (int index = 0; index < iter.ntensors(); ++index) {
+    const auto& operand = iter.tensor(index);
+    if (!operand.is_privateuseone() || operand.scalar_type() != dtype ||
+        !operand.is_contiguous() ||
+        operand.suggest_memory_format() != MemoryFormat::Contiguous ||
+        (index > 0 && operand.is_alias_of(iter.output()))) {
+      return false;
+    }
   }
+  return true;
 }
 
 } // anonymous namespace
@@ -124,6 +93,10 @@ Tensor& WhereSelfOut(
   using Proxy = typename c10::MaybeOwned<Tensor>;
   Proxy proxy_self, proxy_other;
   const auto result_type = native::result_type(self, other);
+  if (c10::isComplexType(result_type) || result_type == ScalarType::Double ||
+      c10::isFloat8Type(result_type)) {
+    return at::native::where_self_out(condition, self, other, out);
+  }
   if (result_type != self.scalar_type()) {
     proxy_self = Proxy::owned(self.to(result_type));
   } else {
@@ -192,93 +165,30 @@ Tensor WhereSelf(
   return output;
 }
 
-Tensor& AddcMulOut(
-    const Tensor& self,
-    const Tensor& input1,
-    const Tensor& input2,
-    const Scalar& alpha_scalar,
-    Tensor& output) {
-  c10::musa::MUSAGuard device_guard(self.device());
-
-  TernarycommonDtypeCall(
-      self, input1, input2, alpha_scalar, output, TERNARY_MODE::ADDCMUL);
-
-  return output;
+TORCH_IMPL_FUNC(AddcMulOut)
+(const Tensor& self,
+ const Tensor& input1,
+ const Tensor& input2,
+ const Scalar& value,
+ const Tensor& output) {
+  if (CanUseMudnnTernary(*this)) {
+    TernaryCall(output, self, input1, input2, TERNARY_MODE::ADDCMUL, value);
+  } else {
+    at::native::addcmul_stub(device_type(), *this, value);
+  }
 }
 
-Tensor& AddcDivOut(
-    const Tensor& self,
-    const Tensor& input1,
-    const Tensor& input2,
-    const Scalar& alpha_scalar,
-    Tensor& output) {
-  c10::musa::MUSAGuard device_guard(self.device());
-
-  TernarycommonDtypeCall(
-      self, input1, input2, alpha_scalar, output, TERNARY_MODE::ADDCDIV);
-
-  return output;
-}
-
-at::Tensor& AddcMul_(
-    at::Tensor& self,
-    const at::Tensor& tensor1,
-    const at::Tensor& tensor2,
-    const at::Scalar& value) {
-  // TODO(@mt-ai,mt-compute): Since we don't know the self is created from empty
-  // or computed from other operations, and muDNN doesn't supoprt inplace
-  // ternary, we create an output then copy it to self
-  at::Tensor output = at::empty_like(
-      self, self.options().memory_format(at::MemoryFormat::Contiguous));
-
-  AddcMulOut(self, tensor1, tensor2, value, output);
-
-  self.copy_(output);
-
-  return self;
-}
-
-at::Tensor& AddcDiv_(
-    at::Tensor& self,
-    const at::Tensor& tensor1,
-    const at::Tensor& tensor2,
-    const at::Scalar& value) {
-  // TODO(@mt-ai,mt-compute): Since we don't know the self is created from empty
-  // or computed from other operations, and muDNN doesn't supoprt inplace
-  // ternary, we create an output then copy it to self
-  at::Tensor output = at::empty_like(
-      self, self.options().memory_format(at::MemoryFormat::Contiguous));
-
-  AddcDivOut(self, tensor1, tensor2, value, output);
-
-  self.copy_(output);
-  return self;
-}
-
-at::Tensor AddcMul(
-    const at::Tensor& self,
-    const at::Tensor& tensor1,
-    const at::Tensor& tensor2,
-    const at::Scalar& value) {
-  at::TensorIterator iter;
-  iter.build_ternary_op(at::Tensor(), self, tensor1, tensor2);
-  at::Tensor output = iter.output();
-  AddcMulOut(self, tensor1, tensor2, value, output);
-
-  return output;
-}
-
-at::Tensor AddcDiv(
-    const at::Tensor& self,
-    const at::Tensor& tensor1,
-    const at::Tensor& tensor2,
-    const at::Scalar& value) {
-  at::TensorIterator iter;
-  iter.build_ternary_op(at::Tensor(), self, tensor1, tensor2);
-  at::Tensor output = iter.output();
-  AddcDivOut(self, tensor1, tensor2, value, output);
-
-  return output;
+TORCH_IMPL_FUNC(AddcDivOut)
+(const Tensor& self,
+ const Tensor& input1,
+ const Tensor& input2,
+ const Scalar& value,
+ const Tensor& output) {
+  if (CanUseMudnnTernary(*this)) {
+    TernaryCall(output, self, input1, input2, TERNARY_MODE::ADDCDIV, value);
+  } else {
+    at::native::addcdiv_stub(device_type(), *this, value);
+  }
 }
 
 } // namespace musa
