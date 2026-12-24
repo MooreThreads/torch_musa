@@ -18,7 +18,6 @@ namespace at {
 namespace musa {
 using SOFTMAX_MODE = ::musa::dnn::Softmax::Mode;
 
-const char* H2FMsg = "softmax with half to float conversion is not supported!";
 const char* HalfConversionMsg = "conversion is supported for Half type only";
 
 void CheckSoftmaxBackwardDtype(
@@ -55,7 +54,19 @@ void SoftmaxImpl(
     const bool half_to_float,
     SOFTMAX_MODE mode,
     const Tensor& output) {
-  TORCH_CHECK(!half_to_float, H2FMsg);
+  if (half_to_float) {
+    TORCH_CHECK(input.scalar_type() == at::kHalf, HalfConversionMsg);
+    TORCH_CHECK(
+        output.scalar_type() == at::kFloat,
+        "softmax with half_to_float expects Float32 output, got ",
+        output.scalar_type());
+    if (mode == SOFTMAX_MODE::LOGSOFTMAX) {
+      LogSoftmaxHalfToFloatOut(input, dim, output);
+    } else {
+      SoftmaxHalfToFloatOut(input, dim, output);
+    }
+    return;
+  }
   if (input.numel() == 0) {
     return;
   }
@@ -79,7 +90,20 @@ void SoftmaxBwdInternal(
     SOFTMAX_MODE mode,
     const Tensor& grad_input) {
   const bool half_to_float = grad_output.scalar_type() != input_dtype;
-  TORCH_CHECK(!half_to_float, H2FMsg);
+  if (half_to_float) {
+    TORCH_CHECK(
+        grad_output.scalar_type() == at::kFloat &&
+            output.scalar_type() == at::kFloat && input_dtype == at::kHalf &&
+            grad_input.scalar_type() == at::kHalf,
+        "expected Float32 grad_output/output and Float16 grad_input for "
+        "half_to_float softmax backward");
+    if (mode == SOFTMAX_MODE::LOGSOFTMAX) {
+      LogSoftmaxBackwardHalfToFloatOut(grad_output, output, dim, grad_input);
+    } else {
+      SoftmaxBackwardHalfToFloatOut(grad_output, output, dim, grad_input);
+    }
+    return;
+  }
   const int64_t dim_ = maybe_wrap_dim(dim, grad_output.dim());
 
   if (output.numel() == 0) {
