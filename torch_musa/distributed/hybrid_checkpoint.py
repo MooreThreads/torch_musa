@@ -168,6 +168,7 @@ class _HybridOffloadHandler:
         offload_bucket_log_interval: Optional[int] = None,
     ):
         self.current_layer = 0
+        self._step_needs_finalize = False
 
         self.storages: List[Dict[Any, List[Any]]] = []
         self.offload_infos: List[List[_HybridOffloadEntry]] = []
@@ -205,6 +206,7 @@ class _HybridOffloadHandler:
         # persistent pinned bucket pool must survive across steps to avoid
         # reallocating pinned memory for variable-length activations.
         self.current_layer = 0
+        self._step_needs_finalize = False
         self.storages = []
         self.tensor_refs = []
         self.offload_infos = []
@@ -684,6 +686,7 @@ class _HybridOffloadHandler:
             self.tensor_refs[self.current_layer - 1].clear()
 
         self.current_layer += 1
+        self._step_needs_finalize = True
 
     def layer_pre_backward_hook(self):
         self.current_layer -= 1
@@ -693,6 +696,17 @@ class _HybridOffloadHandler:
         # current layer's FSDP pre-backward/recompute path consumes it.
         self.main_stream.wait_stream(self.h2d_stream)
 
+    def schedule_step_finalize(self):
+        """Queue end-of-backward cleanup when layer 0's head backward may not run."""
+        if self.current_layer == 0 and self._step_needs_finalize:
+            torch.autograd.Variable._execution_engine.queue_callback(
+                self._finalize_step_if_needed
+            )
+
+    def _finalize_step_if_needed(self):
+        if self.current_layer == 0 and self._step_needs_finalize:
+            self.layer_post_backward_hook()
+
     def layer_post_backward_hook(self):
         """Release completed layer state and recycle buffers after a step."""
         if 0 <= self.current_layer < len(self.tensor_refs):
@@ -701,7 +715,7 @@ class _HybridOffloadHandler:
             # TODO(mingyuan.wang): Verify with a memory profiler that this reduces device memory.
             self.tensor_refs[self.current_layer].clear()
 
-        if self.current_layer == 0:
+        if self.current_layer == 0 and self._step_needs_finalize:
             # The step is done. Wait for outstanding H2D work to finish before
             # recycling borrowed pinned buffers back into the per-bucket free
             # lists, otherwise the next step could reuse and overwrite a host
@@ -1045,6 +1059,7 @@ class _HybridOffloadTailFunction(  # pylint: disable=abstract-method
     def backward(ctx, *output_grads):
         offload_handler = ctx.offload_handler
         offload_handler.layer_pre_backward_hook()
+        offload_handler.schedule_step_finalize()
         return None, *output_grads
 
 
