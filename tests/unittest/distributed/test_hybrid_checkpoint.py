@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -192,3 +193,244 @@ def test_musa_offload_parity_and_reuse():
 
     assert handler.completed_steps == 2
     assert handler.bucket_hits > 0
+
+
+class _DummyStream:
+    def wait_stream(self, _other):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def _install_dummy_musa(monkeypatch):
+    sync_calls = []
+    if hasattr(hybrid_ac.torch, "musa"):
+        monkeypatch.setattr(
+            hybrid_ac.torch.musa, "current_stream", _DummyStream, raising=False
+        )
+        monkeypatch.setattr(hybrid_ac.torch.musa, "Stream", _DummyStream, raising=False)
+        monkeypatch.setattr(
+            hybrid_ac.torch.musa, "stream", lambda stream: stream, raising=False
+        )
+        monkeypatch.setattr(
+            hybrid_ac.torch.musa,
+            "synchronize",
+            lambda: sync_calls.append(1),
+            raising=False,
+        )
+    else:
+        dummy_musa = SimpleNamespace(
+            current_stream=_DummyStream,
+            Stream=_DummyStream,
+            stream=lambda stream: stream,
+            synchronize=lambda: sync_calls.append(1),
+        )
+        monkeypatch.setattr(hybrid_ac.torch, "musa", dummy_musa, raising=False)
+    return sync_calls
+
+
+@pytest.mark.parametrize("num_blocks", (1, 2), ids=("single_layer", "two_layers"))
+def test_offload_multi_step_non_grad_input(monkeypatch, num_blocks):
+    """Finalize step state across steps when layer 0 inputs do not require grad."""
+    sync_calls = _install_dummy_musa(monkeypatch)
+    torch.manual_seed(13)
+    eager_model = torch.nn.Sequential(*(_ToyBlock(16) for _ in range(num_blocks)))
+    checkpoint_model = deepcopy(eager_model)
+    config = HybridCheckpointConfig(
+        save_list=(torch.ops.aten.mm.default,),
+        cpu_save_list=(torch.ops.aten.mm.default,),
+        save_frequencies={torch.ops.aten.mm.default: 1},
+        offload_bucket_bytes=(1024,),
+    )
+    apply_hybrid_checkpoint(checkpoint_model, config)
+    handler = hybrid_ac._get_hybrid_offload_handler()
+    completed_at_grad_accum = []
+    checkpoint_model[0].weight.register_post_accumulate_grad_hook(
+        lambda _param: completed_at_grad_accum.append(handler.completed_steps)
+    )
+
+    for step in range(1, 4):
+        eager_model.zero_grad(set_to_none=True)
+        checkpoint_model.zero_grad(set_to_none=True)
+        step_input = torch.randn(4, 16, requires_grad=False)
+
+        eager_out = eager_model(step_input)
+        checkpoint_out = checkpoint_model(step_input)
+        if step == 1:
+            buf = hybrid_ac._HybridOffloadBuffer(
+                buffer=torch.empty(256, dtype=torch.float32),
+                bucket_bytes=1024,
+                dtype=torch.float32,
+                buffer_id=0,
+            )
+            handler.bucket_buffers_by_id[0] = buf
+            handler.bucket_inflight_buffer_ids.add(0)
+        eager_out.sum().backward()
+        checkpoint_out.sum().backward()
+
+        torch.testing.assert_close(checkpoint_out, eager_out)
+        for checkpoint_param, eager_param in zip(
+            checkpoint_model.parameters(), eager_model.parameters()
+        ):
+            torch.testing.assert_close(checkpoint_param.grad, eager_param.grad)
+        assert completed_at_grad_accum[-1] == step - 1
+        assert handler.completed_steps == step
+        assert len(sync_calls) == step
+        assert handler.current_layer == 0
+        assert not handler.storages
+        assert not handler.offload_infos
+        assert not handler.tensor_refs
+        assert not handler.bucket_inflight_buffer_ids
+        if step == 1:
+            assert len(handler.bucket_free_lists[(torch.float32, 1024)]) == 1
+
+
+def test_offload_multi_step_int_and_no_tensor(monkeypatch):
+    """Finalize step state for integer token inputs and zero-tensor layer inputs."""
+    sync_calls = _install_dummy_musa(monkeypatch)
+
+    class _EmbedBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = torch.nn.Embedding(32, 16)
+            self.weight = torch.nn.Parameter(torch.randn(16, 16) / 4.0)
+
+        def forward(self, token_ids):
+            return torch.mm(self.emb(token_ids), self.weight).relu()
+
+    torch.manual_seed(17)
+    eager_embed = torch.nn.Sequential(_EmbedBlock(), _ToyBlock(16))
+    ckpt_embed = deepcopy(eager_embed)
+    config = HybridCheckpointConfig(
+        save_list=(torch.ops.aten.mm.default,),
+        cpu_save_list=(torch.ops.aten.mm.default,),
+        save_frequencies={torch.ops.aten.mm.default: 1},
+        offload_bucket_bytes=(1024,),
+    )
+    apply_hybrid_checkpoint(ckpt_embed, config)
+    handler = hybrid_ac._get_hybrid_offload_handler()
+
+    for step in range(1, 3):
+        eager_embed.zero_grad(set_to_none=True)
+        ckpt_embed.zero_grad(set_to_none=True)
+        token_ids = torch.randint(0, 32, (4,), dtype=torch.long)
+
+        eager_out = eager_embed(token_ids)
+        ckpt_out = ckpt_embed(token_ids)
+        eager_out.sum().backward()
+        ckpt_out.sum().backward()
+
+        torch.testing.assert_close(ckpt_out, eager_out)
+        for ckpt_param, eager_param in zip(
+            ckpt_embed.parameters(), eager_embed.parameters()
+        ):
+            torch.testing.assert_close(ckpt_param.grad, eager_param.grad)
+        assert handler.completed_steps == step
+        assert len(sync_calls) == step
+        assert not handler.storages
+
+    class _NoTensorInputBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lhs = torch.nn.Parameter(torch.randn(4, 16) / 4.0)
+            self.rhs = torch.nn.Parameter(torch.randn(16, 16) / 4.0)
+
+        def forward(self, scale):
+            return torch.mm(self.lhs * scale, self.rhs).relu()
+
+    hybrid_ac._HYBRID_OFFLOAD_HANDLER = None
+    sync_calls.clear()
+    torch.manual_seed(19)
+    eager_no_tensor = torch.nn.Sequential(_NoTensorInputBlock(), _ToyBlock(16))
+    ckpt_no_tensor = deepcopy(eager_no_tensor)
+    apply_hybrid_checkpoint(ckpt_no_tensor, config)
+    handler = hybrid_ac._get_hybrid_offload_handler()
+
+    for step in range(1, 3):
+        eager_no_tensor.zero_grad(set_to_none=True)
+        ckpt_no_tensor.zero_grad(set_to_none=True)
+        eager_out = eager_no_tensor(0.5 * step)
+        ckpt_out = ckpt_no_tensor(0.5 * step)
+        eager_out.sum().backward()
+        ckpt_out.sum().backward()
+
+        torch.testing.assert_close(ckpt_out, eager_out)
+        for ckpt_param, eager_param in zip(
+            ckpt_no_tensor.parameters(), eager_no_tensor.parameters()
+        ):
+            torch.testing.assert_close(ckpt_param.grad, eager_param.grad)
+        assert handler.completed_steps == step
+        assert len(sync_calls) == step
+        assert not handler.storages
+
+
+def test_offload_requires_grad_input_finalizes_once(monkeypatch):
+    """Avoid double finalization when layer 0's head backward already runs."""
+    sync_calls = _install_dummy_musa(monkeypatch)
+    torch.manual_seed(23)
+    eager_model = torch.nn.Sequential(_ToyBlock(16), _ToyBlock(16))
+    checkpoint_model = deepcopy(eager_model)
+    config = HybridCheckpointConfig(
+        save_list=(torch.ops.aten.mm.default,),
+        cpu_save_list=(torch.ops.aten.mm.default,),
+        save_frequencies={torch.ops.aten.mm.default: 1},
+        offload_bucket_bytes=(1024,),
+    )
+    apply_hybrid_checkpoint(checkpoint_model, config)
+    handler = hybrid_ac._get_hybrid_offload_handler()
+
+    for step in range(1, 3):
+        eager_model.zero_grad(set_to_none=True)
+        checkpoint_model.zero_grad(set_to_none=True)
+        eager_in = torch.randn(4, 16, requires_grad=True)
+        ckpt_in = eager_in.detach().clone().requires_grad_(True)
+
+        eager_out = eager_model(eager_in)
+        ckpt_out = checkpoint_model(ckpt_in)
+        eager_out.sum().backward()
+        ckpt_out.sum().backward()
+
+        torch.testing.assert_close(ckpt_out, eager_out)
+        torch.testing.assert_close(ckpt_in.grad, eager_in.grad)
+        for ckpt_param, eager_param in zip(
+            checkpoint_model.parameters(), eager_model.parameters()
+        ):
+            torch.testing.assert_close(ckpt_param.grad, eager_param.grad)
+        assert handler.completed_steps == step
+        assert len(sync_calls) == step
+        assert handler.current_layer == 0
+        assert not handler.storages
+
+
+def test_offload_autograd_grad_non_grad_input(monkeypatch):
+    """Finalize step state when using torch.autograd.grad with non-grad inputs."""
+    sync_calls = _install_dummy_musa(monkeypatch)
+    torch.manual_seed(29)
+    eager_model = torch.nn.Sequential(_ToyBlock(16), _ToyBlock(16))
+    checkpoint_model = deepcopy(eager_model)
+    config = HybridCheckpointConfig(
+        save_list=(torch.ops.aten.mm.default,),
+        cpu_save_list=(torch.ops.aten.mm.default,),
+        save_frequencies={torch.ops.aten.mm.default: 1},
+        offload_bucket_bytes=(1024,),
+    )
+    apply_hybrid_checkpoint(checkpoint_model, config)
+    handler = hybrid_ac._get_hybrid_offload_handler()
+
+    for step in range(1, 3):
+        step_input = torch.randn(4, 16, requires_grad=False)
+        eager_grads = torch.autograd.grad(
+            eager_model(step_input).sum(), tuple(eager_model.parameters())
+        )
+        ckpt_grads = torch.autograd.grad(
+            checkpoint_model(step_input).sum(), tuple(checkpoint_model.parameters())
+        )
+        for ckpt_grad, eager_grad in zip(ckpt_grads, eager_grads):
+            torch.testing.assert_close(ckpt_grad, eager_grad)
+        assert handler.completed_steps == step
+        assert len(sync_calls) == step
+        assert not handler.storages
