@@ -5272,6 +5272,9 @@ static mcclResult_t all2all_single_equal_split_impl(
   C10D_MCCL_ASSERT(mcclAlltoAll(sendbuff, recvbuff, count, type, comm, stream));
   return mcclSuccess;
 #else
+  if (count == 0) {
+    return mcclSuccess;
+  }
   size_t rankdiff = input.nbytes() / size;
   C10D_MCCL_ASSERT(mcclGroupStart());
   for (const auto r : c10::irange(numranks)) {
@@ -5313,20 +5316,24 @@ static mcclResult_t all2all_single_unequal_split_impl(
   C10D_MCCL_ASSERT(mcclCommCount(comm, &numranks));
   C10D_MCCL_ASSERT(mcclGroupStart());
   for (const auto r : c10::irange(numranks)) {
-    C10D_MCCL_ASSERT(mcclSend(
-        ((char*)sendbuff) + senddispls[r] * size,
-        sendcounts[r],
-        type,
-        r,
-        comm,
-        stream));
-    C10D_MCCL_ASSERT(mcclRecv(
-        ((char*)recvbuff) + recvdispls[r] * size,
-        recvcounts[r],
-        type,
-        r,
-        comm,
-        stream));
+    if (sendcounts[r] != 0) {
+      C10D_MCCL_ASSERT(mcclSend(
+          ((char*)sendbuff) + senddispls[r] * size,
+          sendcounts[r],
+          type,
+          r,
+          comm,
+          stream));
+    }
+    if (recvcounts[r] != 0) {
+      C10D_MCCL_ASSERT(mcclRecv(
+          ((char*)recvbuff) + recvdispls[r] * size,
+          recvcounts[r],
+          type,
+          r,
+          comm,
+          stream));
+    }
   }
   C10D_MCCL_ASSERT(mcclGroupEnd());
 #endif // MCCL_ALLTOALLV_SUPPORTED
